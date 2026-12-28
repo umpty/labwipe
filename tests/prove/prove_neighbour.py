@@ -52,10 +52,17 @@ def inside(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
 
 
 def labwipe(*args: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "DOCKER_HOST": f"unix://{ROOT}/run/docker.sock"}
-    done = subprocess.run(
-        [CLI, *args], capture_output=True, text=True, check=False, timeout=1500, env=env
-    )
+    """labwipe runs in the network of the engine, as it does on the computer that has the engine."""
+    work = str(Path(CLI).parents[3])
+    python = str(Path(sys.executable).resolve().parents[1])
+    command = [
+        "docker", "run", "--rm", "--network", f"container:{DIND}", "--memory", "512m",
+        "-v", f"{work}:{work}", "-v", f"{python}:{python}:ro",
+        "-v", "/usr/bin/docker:/usr/bin/docker:ro", "-v", f"{ROOT}/run:/var/run",
+        "-e", "DOCKER_HOST=unix:///var/run/docker.sock", "-e", "XDG_STATE_HOME=/tmp/state",
+        "lwn-runner", CLI, *args,
+    ]  # fmt: skip
+    done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=1500)
     say(f"$ labwipe {' '.join(args)}  ->  {done.returncode}\n{done.stdout}{done.stderr}".rstrip())
     return done
 
@@ -68,7 +75,7 @@ def engine(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
 def clean() -> None:
     sh("docker", "rm", "-f", NEIGHBOUR, DIND, check=False)
     sh("docker", "network", "rm", NETWORK, check=False)
-    sh("rm", "-rf", str(ROOT), check=False)
+    sh("sudo", "rm", "-rf", str(ROOT), check=False)
 
 
 def start_engine(version: str, setting: str) -> str:
@@ -269,9 +276,20 @@ def prove(version: str, setting: str) -> None:
         clean()
 
 
+def build_runner() -> None:
+    dockerfile = (
+        "FROM ubuntu:24.04\nRUN apt-get update -qq && apt-get install -y -qq iproute2 procps\n"
+    )
+    subprocess.run(
+        ["docker", "build", "--quiet", "--tag", "lwn-runner", "-"],
+        input=dockerfile, text=True, check=True, capture_output=True,
+    )  # fmt: skip
+
+
 def main() -> None:
     version = sys.argv[1]
     sh("docker", "pull", "--quiet", HELPER)
+    build_runner()
     for setting in SETTINGS:
         prove(version, setting)
     say("PROVED")
