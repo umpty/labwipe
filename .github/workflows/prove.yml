@@ -34,7 +34,7 @@ jobs:
         run: |
           if [ "$ENGINE" = 28 ]; then
             sudo apt-get update -qq
-            version=$(apt-cache madison docker-ce | awk '{print $3}' | grep -m1 '^5:28\.')
+            version=$(apt-cache madison docker-ce | awk '$3 ~ /^5:28\./ {print $3; exit}')
             sudo apt-get install -y -qq --allow-downgrades docker-ce="$version" docker-ce-cli="$version"
             sudo systemctl restart docker
           fi

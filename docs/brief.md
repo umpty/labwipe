@@ -40,7 +40,8 @@ Python, glue around the `docker` command: the users are people who have Docker a
 
 - The lab network is `internal` and has the gateway mode `isolated`: no address on this computer, no way out. A port published from such a network does not work (tried on Docker 29.4.2 on 2026-12-28: the answer never comes), so a small proxy container sits on a second network and forwards to the lab. Only the proxy is published, on `127.0.0.1`.
 - Docker Engine 28 or newer is required: before it, computers on the same network segment could reach ports published to `127.0.0.1`.
-- The engine must be on this computer, with Linux containers.
+- The engine must be on this computer, with Linux containers. An engine that reports `DOCKER_INSECURE_NO_IPTABLES_RAW` is refused.
+- The front network says `gateway_mode_ipv4=nat` explicitly, and the proxy closes every connection whose peer is not the gateway of that network or the lab network, so that the isolation does not lean on the firewall alone.
 - Every container: no capabilities except those the image needs, `no-new-privileges`, memory, processors and process limits, a log limit, no restart, the DNS server set to an address that does not answer. Never privileged, never a bind mount, never the Docker socket.
 - An image is used by digest only. A digest that does not match is refused.
 
@@ -74,17 +75,19 @@ Measured by `make prove` on a worker of GitHub (ubuntu-latest, Docker Engine 29.
 | Input | Defended against |
 |---|---|
 | Arguments | Parsed with argparse, no abbreviations. Lab names are looked up in the catalog; ids must be 8 hex digits. All text is written out through one function that shows control characters as `\x..` |
-| Compose file (`--from`) | Read by `docker compose config`, never run. Variables are not interpolated and a value that uses one is refused. Anything not on the list of understood keys is refused by name, as are privileged, added capabilities, devices, host namespaces, host networks, bind mounts, the Docker socket, builds, env files, secrets, links, custom DNS. At most 5 services; volumes are named, declared and not shared. Images by digest, or `--pin-tags` once |
+| Compose file (`--from`) | Read by `docker compose config`, never run. Variables are not interpolated and a value that uses one is refused. Anything not on the list of understood keys is refused by name, as are privileged, added capabilities, devices, host namespaces, host networks, bind mounts, the Docker socket, builds, env files, secrets, links, custom DNS. At most 5 services (384 MB and half a processor each); volumes are named, declared and not shared. Images by digest, or `--pin-tags` once |
 | Answers of Docker | Inspect output is read through typed accessors; a missing field is a refusal, never a pass. Error lines are cut and written out |
 | Answers of a probe | One JSON document that is parsed into a typed value. Anything else is "not proven" |
 | Network from the lab | The lab is the attacker here: an image that tries to get out is part of the tests |
 | State files | Per engine id, mode 0600, written to a temporary file and renamed. A damaged file stops the command with its name, it is not guessed |
+| Raw compose file | Read before docker sees it: `include`, `extends`, a linked file or a file outside the folder are refused, because docker would read files and servers from them |
 | Two labwipe at once | A lock on the state directory; the second says so |
 | Killed at any step | Every object is labeled when it is created, an image pull is recorded before it starts, so the next `remove --all` finds everything |
 
 ## Deviations
 
 - The proof against a real engine is `make prove` and the `prove` workflow, not part of `make check`: it needs Docker 28 and takes minutes. `make check` uses a stand in for the docker command for the logic and runs the probe and proxy scripts for real against local sockets. The proof is the only place that shows that an engine isolates a network.
+- The proof of the network against a neighbour is `tests/prove/prove_neighbour.py`, in docker-in-docker on 28 and 29.
 - Python 3.15 only, so the two scripts that run in the helper image (Python 3.13) are tested for syntax with `ast.parse(feature_version=(3, 13))`.
 
 ## Done

@@ -238,9 +238,7 @@ def prove(version: str, setting: str) -> None:
         if started.returncode not in (0, 1, 3):
             raise SystemExit(f"FAILED start ended with {started.returncode}")
         if started.returncode != 0:
-            say(
-                f"RESULT labwipe refused or removed the lab (exit {started.returncode}): nothing to reach"
-            )
+            say(f"RESULT labwipe refused or removed the lab (exit {started.returncode})")
             return
         if setting == "raw-flushed":
             inside("iptables", "-t", "raw", "-F")
