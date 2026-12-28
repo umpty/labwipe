@@ -30,6 +30,7 @@ PROBE_CPUS = "0.5"
 PROBE_PIDS = "64"
 NOBODY = "65534:65534"
 TRIPLE = 3
+HOST_PATHS = ("/", ".", "~")
 
 
 @dataclass(frozen=True)
@@ -217,7 +218,8 @@ def check_container(item: dict[str, object], inner: str, front: str, proof: Proo
     if host.get("Privileged") or "host" in (host.get("PidMode"), host.get("IpcMode")):
         proof.findings.append(f"{name} shares the host")
     mounts = [mapping(mount).get("Type") for mount in sequence(item, "Mounts")]
-    if host.get("Binds") or "bind" in mounts:
+    binds = [str(item).split(":")[0] for item in sequence(host, "Binds")]
+    if any(source.startswith(HOST_PATHS) for source in binds) or "bind" in mounts:
         proof.findings.append(f"{name} has a folder of this computer mounted")
     for spec, targets in mapping(host, "PortBindings").items():
         for target in targets if isinstance(targets, list) else []:

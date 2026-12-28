@@ -59,6 +59,7 @@ def free_ports(first: int, count: int) -> list[int]:
     candidate = first
     while len(found) < count and candidate < first + PORT_TRIES:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind((LOOPBACK, candidate))
             except OSError:

@@ -4,6 +4,7 @@ It knows only the commands that labwipe sends and refuses any other. What it can
 whether a real engine isolates a network: the tests in tests/engine do that.
 """
 
+import contextlib
 import json
 import socket
 import threading
@@ -266,7 +267,7 @@ class Fake:
                 "Labels": dict(i.split("=", 1) for i in flags.get("--label", [])),
                 "Env": flags.get("--env", []),
             },
-            "HostConfig": {"PortBindings": bindings, "Privileged": False, "Binds": None,
+            "HostConfig": {"PortBindings": bindings, "Privileged": False, "Binds": flags.get("--volume") or None,
                            "NetworkMode": network},
             "State": {"Running": False},
             "NetworkSettings": {"Networks": {network: {"IPAddress": self.address(9, 2)}}},
@@ -326,6 +327,8 @@ class Fake:
     def close(self, ident: str) -> None:
         sock = self.sockets.pop(ident, None)
         if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
             sock.close()
 
     def restart_process(self) -> None:

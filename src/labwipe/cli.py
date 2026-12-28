@@ -90,7 +90,8 @@ def make_context(*, strict: bool) -> Context:
 
 
 def plural(count: int, word: str) -> str:
-    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+    many = "tries" if word == "try" else f"{word}s"
+    return f"{count:,} {word if count == 1 else many}"
 
 
 def proof_lines(proof: Proof) -> list[str]:
