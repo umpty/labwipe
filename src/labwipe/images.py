@@ -60,7 +60,7 @@ def ensure_image(ctx: Context, ref: str, via: str) -> bool:
         return False
     if ref.startswith("sha256:"):
         raise Refused(f"the image {ref} is not on this engine and cannot be pulled by id")
-    pulled = ctx.state.pulled()
+    pulled = [item for item in ctx.state.pulled() if item.ref != ref]
     ctx.state.save_pulled([*pulled, Pulled(ref, via, 0)])
     ctx.say(f"pulling {ref.split('@', maxsplit=1)[0]}")
     try:

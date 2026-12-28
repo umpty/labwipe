@@ -6,6 +6,7 @@ from labwipe.deploy import NotProven, start_lab
 from labwipe.engine import Refused
 from labwipe.images import check_present, ensure_image
 from labwipe.proof import Proof, check_container, parse_answer
+from labwipe.state import Pulled
 from tests.fake_docker import Fake, answer
 from tests.test_lab import free_port, lab
 
@@ -171,3 +172,11 @@ def test_an_image_by_id_must_be_that_image(ctx: Context, fake: Fake) -> None:
         check_present(ctx, ident, other)
     with pytest.raises(Refused, match="cannot be pulled by id"):
         ensure_image(ctx, "sha256:" + "2" * 64, "start")
+
+
+def test_a_pull_that_was_interrupted_before_is_recorded_once(ctx: Context, fake: Fake) -> None:
+    ref = lab("vampi").services[0].image
+    ctx.state.save_pulled([Pulled(ref, "start", 0)])
+    assert ensure_image(ctx, ref, "start") is True
+    assert [item.ref for item in ctx.state.pulled()] == [ref]
+    assert ctx.state.pulled()[0].size == 5_000_000

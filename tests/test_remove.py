@@ -3,7 +3,7 @@ import pytest
 from labwipe import catalog, marks
 from labwipe.context import Context
 from labwipe.deploy import start_lab
-from labwipe.engine import EngineError
+from labwipe.engine import EngineError, Result, labels_of
 from labwipe.images import ensure_image
 from labwipe.remove import Found, Report, Selection, gather, remove, remove_instance, remove_objects
 from labwipe.state import Baseline, Pulled
@@ -237,3 +237,25 @@ def test_a_failing_engine_during_cleanup_says_what_to_do(ctx: Context, fake: Fak
     with pytest.raises(EngineError):
         remove_instance(ctx, "deadbeef", keep_fetched=True)
     fake.do_container_ls = original  # type: ignore[method-assign]
+
+
+def test_an_image_that_cannot_be_removed_is_reported_as_left(ctx: Context, fake: Fake) -> None:
+    started = start_lab(ctx, lab("vampi"), free_port())
+    fake.do_image_rm = lambda _args: Result(1, "", "Error: nope")  # type: ignore[method-assign, assignment]
+    report = remove(ctx, Selection(instance=started.instance), keep_fetched=True)
+    assert not report.clean
+    assert {row.split()[0] for row in report.left} == {"image"}
+    assert report.counts["image"] == 0
+
+
+def test_owned_objects_are_judged_by_their_labels_not_by_what_the_filter_returned(
+    ctx: Context, fake: Fake
+) -> None:
+    foreign(fake)
+    first = start_lab(ctx, lab("vampi"), free_port())
+    start_lab(ctx, lab("vampi"), free_port())
+    everything = list(fake.containers)
+    ctx.engine.ids = lambda kind, *_f: everything if kind == "container" else []  # type: ignore[method-assign]
+    found = ctx.engine.owned("container", first.instance)
+    assert {labels_of(item)[marks.ID] for item in found} == {first.instance}
+    assert len(ctx.engine.owned("container")) == len(everything) - 4

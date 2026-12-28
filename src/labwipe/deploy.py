@@ -12,7 +12,7 @@ from labwipe.catalog import (
     validate,
 )
 from labwipe.context import Context
-from labwipe.engine import EngineError, Refused
+from labwipe.engine import EngineError, Refused, labels_of
 from labwipe.images import declared_volumes, ensure_image, inspect_image
 from labwipe.jsonview import text
 from labwipe.proof import (
@@ -209,6 +209,15 @@ def answers(forward: Forward) -> bool:
     )
 
 
+def last_log(ctx: Context, instance: str) -> str:
+    rows = []
+    for item in ctx.engine.owned("container", instance):
+        if labels_of(item).get(marks.ROLE) == "lab":
+            tail = ctx.engine.call("logs", "--tail", LOG_LINES, str(item["Id"]), check=False)
+            rows.append((tail.out + tail.err).strip()[-300:])
+    return " | ".join(rows) or "no log"
+
+
 def wait_until_ready(ctx: Context, instance: str, forwards: tuple[Forward, ...]) -> None:
     started = ctx.clock()
     while True:
@@ -218,7 +227,9 @@ def wait_until_ready(ctx: Context, instance: str, forwards: tuple[Forward, ...])
         if stopped:
             raise EngineError(stopped)
         if ctx.clock() - started > READY_WAIT:
-            raise EngineError(f"the lab did not answer within {READY_WAIT:.0f} s")
+            raise EngineError(
+                f"the lab did not answer within {READY_WAIT:.0f} s: {last_log(ctx, instance)}"
+            )
         ctx.sleep(1.0)
 
 

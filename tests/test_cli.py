@@ -318,3 +318,18 @@ def test_signals_end_the_command_with_128_plus_the_number(monkeypatch: pytest.Mo
     assert main("list") == 130
     with pytest.raises(cli.Stopped):
         cli.on_signal(15, None)
+
+
+def test_reset_does_not_start_a_new_lab_when_the_old_one_cannot_go(
+    engine: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main("start", "vampi", "--port", str(free_port()))
+    old = capsys.readouterr().out.splitlines()[1].split()[1]
+    inner = next(n["Name"] for n in engine.networks.values() if str(n["Name"]).endswith("-lab"))
+    engine.containers["x"] = {
+        "Id": "x", "Name": "/theirs", "Image": "i", "Config": {"Labels": {}}, "HostConfig": {},
+        "State": {}, "NetworkSettings": {"Networks": {inner: {}}}, "Mounts": [],
+    }  # fmt: skip
+    assert main("reset", old) == 1
+    assert "could not be removed completely: network" in capsys.readouterr().err
+    assert len([c for c in engine.calls if c[0] == "create"]) == 2

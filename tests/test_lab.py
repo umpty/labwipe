@@ -345,3 +345,35 @@ def test_a_lab_that_stops_is_reported_with_its_log(ctx: Context, fake: Fake) -> 
     with pytest.raises(EngineError, match="stopped: log line"):
         start_lab(ctx, lab("vampi"), free_port())
     assert leftovers(fake) == {"containers": 0, "networks": 0, "volumes": 0, "images": 0}
+
+
+def test_every_container_and_probe_gets_the_dns_that_does_not_answer(
+    ctx: Context, fake: Fake
+) -> None:
+    start_lab(ctx, lab("dvwa"), free_port())
+    made = [c for c in fake.calls if c[0] == "create"] + [c for c in fake.calls if c[0] == "run"]
+    assert len(made) == 5
+    for call in made:
+        assert call[call.index("--dns") + 1] == "192.0.2.1"
+
+
+def test_a_volume_that_an_image_declares_gets_a_volume_of_ours(ctx: Context, fake: Fake) -> None:
+    service = lab("vampi").services[0]
+    fake.add_image(service.image)
+    fake.images[service.image]["Config"] = {"Volumes": {"/data": {}, "/cache": {}}}
+    start_lab(ctx, lab("vampi"), free_port())
+    mounts = [m for c in fake.containers.values() for m in c["Mounts"]]
+    assert len(mounts) == 2
+    assert {m["Name"] for m in mounts} == set(fake.volumes)
+    create = next(c for c in fake.calls if c[0] == "create" and service.image in c)
+    assert create.count("--volume") == 2
+
+
+def test_a_lab_over_the_limits_is_refused_before_anything_is_pulled(
+    ctx: Context, fake: Fake
+) -> None:
+    base = lab("vampi")
+    big = replace(base, services=(replace(base.services[0], memory_mb=4096),))
+    with pytest.raises(Refused, match="over the limit"):
+        start_lab(ctx, big, free_port())
+    assert not any(c[0] in ("pull", "create") for c in fake.calls)

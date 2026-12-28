@@ -108,6 +108,7 @@ def test_what_would_weaken_the_isolation_is_refused_by_name(
     [
         {"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock"},
         {"type": "bind", "source": "/etc", "target": "/mnt"},
+        {"type": "bind", "source": "data", "target": "/mnt"},
         {"type": "tmpfs", "target": "/run"},
         {"type": "volume", "source": "nothing", "target": "/x"},
         {"type": "volume", "source": "data", "target": "relative"},
@@ -117,6 +118,14 @@ def test_only_declared_named_volumes_are_mounted(
     ctx: Context, fake: Fake, folder: Path, mount: dict[str, str]
 ) -> None:
     with pytest.raises(Refused, match="web: "):
+        load(ctx, fake, folder, model(volumes=[mount]))
+
+
+def test_a_bind_mount_is_named_as_such_even_when_the_source_looks_like_a_volume(
+    ctx: Context, fake: Fake, folder: Path
+) -> None:
+    mount = {"type": "bind", "source": "data", "target": "/mnt"}
+    with pytest.raises(Refused, match="a bind mount is refused"):
         load(ctx, fake, folder, model(volumes=[mount]))
 
 

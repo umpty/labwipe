@@ -189,6 +189,7 @@ LABS: tuple[Lab, ...] = (
                 image="dolevf/dvga@sha256:040aa33c199d99f3380c9ff9a1ee5d725e9abca7b189c63a35a2a73bda79c957",
                 memory_mb=512,
                 cpus=1.0,
+                env=(("WEB_HOST", "0.0.0.0"), ("WEB_PORT", "5013")),  # noqa: S104
                 arches=("amd64",),
                 size_mb=419,
             ),
