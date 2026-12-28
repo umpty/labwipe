@@ -2,7 +2,7 @@ name: prove
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [ready_for_review]
   schedule:
     - cron: "41 3 * * 3"
   workflow_dispatch:

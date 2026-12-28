@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from labwipe import catalog, marks
+from labwipe import catalog, deploy, marks
 from labwipe.context import Context
 from labwipe.deploy import NotProven, start_lab
 from labwipe.engine import EngineError, Refused, labels_of
@@ -390,3 +390,14 @@ def test_a_computer_without_a_network_address_is_said_to_have_none_to_try(ctx: C
         "this computer has no address on a network, so none was tried",
         "no router was found, so none was tried",
     ]
+
+
+def test_a_lab_that_never_answers_is_removed_with_the_end_of_its_log(
+    ctx: Context, fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(deploy, "answers", lambda _forward: False)
+    ticks = iter(range(0, 10_000, 100))
+    ctx.clock = lambda: float(next(ticks))
+    with pytest.raises(EngineError, match=r"did not answer within 240 s: log line"):
+        start_lab(ctx, lab("vampi"), free_port())
+    assert leftovers(fake) == {"containers": 0, "networks": 0, "volumes": 0, "images": 0}
