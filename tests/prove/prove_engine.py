@@ -4,7 +4,6 @@ Every step compares the engine before and after with plain docker commands, not 
 """
 
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -183,6 +182,17 @@ def prove_real_labs(image: str) -> None:
         status = http_status(port)
         require(100 <= status < 600, f"{lab.name} answers with HTTP {status} on {url}")
         view = read_host()
+        ref = lab.services[0].image
+        say(
+            sh(
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                "TAGS {{json .RepoTags}} DIGESTS {{json .RepoDigests}}",
+                ref,
+            ).strip()
+        )
         for address in (*view.addresses, *view.routers):
             result = independent_probe(image, address, port)
             if result not in {"open", "closed"}:
@@ -359,6 +369,60 @@ def prove_compose(image: str) -> None:
             same(before, f"after the refused {reason}")
 
 
+def prove_strangers(image: str) -> None:
+    """A user's commit, container and tag are not ours, whatever labels they carry."""
+    before = world()
+    start_lab(context(), make_lab("okapp", image), 18905)
+    container = sh(
+        "docker", "ps", "-q", "--no-trunc", "--filter", f"label={marks.ROLE}=lab"
+    ).split()[0]
+    sh("docker", "commit", container, "labwipe-prove-notes:latest")
+    sh(
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        "labwipe-prove-work",
+        "-v",
+        "/data",
+        "labwipe-prove-notes:latest",
+        "sleep",
+        "600",
+    )
+    sh(
+        "docker",
+        "exec",
+        "--user",
+        "root",
+        "labwipe-prove-work",
+        "sh",
+        "-c",
+        "echo mine > /data/file",
+    )
+    try:
+        done = cli("remove", "--all", "--yes")
+        expect(done, 0, "remove with a container of the user made from a committed lab")
+        mine = sh("docker", "exec", "labwipe-prove-work", "cat", "/data/file").strip()
+        require(mine == "mine", "the container of the user and its volume are untouched")
+        tags = sh("docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
+        require("labwipe-prove-notes:latest" in tags, "and so is the committed image")
+    finally:
+        sh("docker", "rm", "-f", "-v", "labwipe-prove-work", check=False)
+        sh("docker", "rmi", "labwipe-prove-notes:latest", check=False)
+    same(before, "after the commit of the user")
+    expect(cli("fetch", "vampi"), 0, "fetch vampi")
+    sh("docker", "pull", "--quiet", "erev0s/vampi:latest")
+    try:
+        done = cli("remove", "--all", "--yes")
+        expect(done, 0, "remove after the user pulled a tag of the same image")
+        require("has a tag of yours" in done.stdout, "and it says that the tag stays")
+        tags = sh("docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
+        require("erev0s/vampi:latest" in tags, "the tag of the user is still there")
+    finally:
+        sh("docker", "rmi", "erev0s/vampi:latest", check=False)
+    expect(cli("remove", "--all", "--yes"), 0, "and a second remove ends clean")
+
+
 def prove_kills(image: str) -> None:
     before = world()
     for delay in KILL_AFTER:
@@ -368,7 +432,7 @@ def prove_kills(image: str) -> None:
         child.wait()
         done = cli("remove", "--all", "--yes")
         waited = 0
-        while done.returncode != 0 and "may still finish" in done.stdout and waited < 180:
+        while done.returncode != 0 and "is still running" in done.stdout and waited < 180:
             time.sleep(10)
             waited += 10
             done = cli("remove", "--all", "--yes")
@@ -415,7 +479,7 @@ def main() -> None:
         start_child(sys.argv[2])
         return
     say(sh("docker", "version", "--format", "server {{.Server.Version}}").strip())
-    os.environ.pop("DOCKER_HOST", None)
+
     ok_image = build_image("labwipe-prove-ok", "ok_app.py")
     escape_image = build_image("labwipe-prove-escape", "escape_app.py")
     alive = make_foreign(ok_image)
@@ -428,6 +492,7 @@ def main() -> None:
         prove_negative_controls(ok_image)
         prove_compose(ok_image)
         prove_tampering(ok_image)
+        prove_strangers(ok_image)
         prove_kills(ok_image)
         prove_digests(ok_image)
         same(before, "after everything")

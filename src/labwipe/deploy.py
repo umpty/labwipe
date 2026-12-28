@@ -14,7 +14,7 @@ from labwipe.catalog import (
 from labwipe.context import Context
 from labwipe.engine import EngineError, Refused, labels_of
 from labwipe.images import declared_volumes, ensure_image, inspect_image
-from labwipe.jsonview import text
+from labwipe.jsonview import sequence, text
 from labwipe.proof import (
     GATEWAY_OPTION,
     LOOPBACK,
@@ -36,6 +36,7 @@ LISTEN_BASE = 9000
 LOG_LINES = "6"
 LOG_SIZE = "5m"
 DNS = "192.0.2.1"
+FRONT_MODE = "com.docker.network.bridge.gateway_mode_ipv4"
 
 
 class NotProven(Exception):  # noqa: N818
@@ -110,7 +111,16 @@ def make_networks(ctx: Context, instance: str, lab: str) -> tuple[str, str]:
         "network", "create", "--driver", "bridge", "--internal",
         "--opt", f"{GATEWAY_OPTION}=isolated", *inner_labels, inner,
     )  # fmt: skip
-    ctx.engine.call("network", "create", "--driver", "bridge", *front_labels, front)
+    ctx.engine.call(
+        "network",
+        "create",
+        "--driver",
+        "bridge",
+        "--opt",
+        f"{FRONT_MODE}=nat",
+        *front_labels,
+        front,
+    )
     return inner, front
 
 
@@ -147,6 +157,22 @@ def service_args(ctx: Context, instance: str, lab: Lab, service: Service, inner:
     return [*args, service.image, *service.command]
 
 
+def allowed_peers(ctx: Context, names: tuple[str, str]) -> list[str]:
+    """The gateway of the front network, where published ports come from, and the lab network."""
+    inner, front = names
+    gateway = subnet = ""
+    for network, wanted in ((front, "Gateway"), (inner, "Subnet")):
+        found = ctx.engine.inspect("network", [network])
+        value = text(next(iter(sequence(found[0] if found else {}, "IPAM", "Config")), {}), wanted)
+        if wanted == "Gateway":
+            gateway = value
+        else:
+            subnet = value
+    if not gateway or not subnet:
+        raise EngineError("the addresses of the networks of the lab could not be read")
+    return [gateway, subnet]
+
+
 def make_proxy(
     ctx: Context, instance: str, lab: Lab, forwards: tuple[Forward, ...], names: tuple[str, str]
 ) -> str:
@@ -154,11 +180,12 @@ def make_proxy(
     name = f"labwipe-{instance}-proxy"
     values = {**marks.labels(instance, lab.name, "proxy"), marks.PORT: str(forwards[0].host_port)}
     spec = ",".join(f"{f.listen_port}:{f.service}:{f.port}" for f in forwards)
+    allow = ",".join(allowed_peers(ctx, names))
     args = [
         "create", "--name", name, *marks.label_args(values), "--network", front, "--dns", DNS,
         *limits(HELPER_MEMORY_MB, HELPER_CPUS, HELPER_PIDS),
         *hardening(), "--user", NOBODY, "--restart", "no", "--pull", "never",
-        "--env", f"LABWIPE_FORWARD={spec}",
+        "--env", f"LABWIPE_FORWARD={spec}", "--env", f"LABWIPE_ALLOW={allow}",
     ]  # fmt: skip
     for forward in forwards:
         args += publish_args(forward.host_port, forward.listen_port)
@@ -264,7 +291,10 @@ def start_lab(ctx: Context, lab: Lab, port: int | None = None, *, full: bool = F
     from labwipe.remove import remove_instance  # noqa: PLC0415
 
     prepare(ctx, lab)
-    ports = free_ports(port or lab.port, len(lab.publish))
+    wanted = port or lab.port
+    ports = free_ports(wanted, len(lab.publish))
+    if ports[0] != wanted:
+        ctx.say(f"port {wanted} is in use, using {ports[0]}")
     instance = marks.new_id()
     try:
         forwards = build(ctx, lab, instance, ports)

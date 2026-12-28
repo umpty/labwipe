@@ -9,6 +9,8 @@ import pytest
 
 from labwipe import forward_script
 
+LOCAL = forward_script.parse_allowed("127.0.0.0/8")
+
 
 def closed_port() -> int:
     with socket.socket() as sock:
@@ -39,11 +41,13 @@ def test_forwards_both_ways_to_the_named_target() -> None:
         gate = asyncio.Semaphore(4)
 
         proxy = await asyncio.start_server(
-            partial(forward_script.handle, gate, ("127.0.0.1", target_port)), "127.0.0.1", 0
+            partial(forward_script.handle, gate, ("127.0.0.1", target_port), LOCAL), "127.0.0.1", 0
         )
         proxy_port = proxy.sockets[0].getsockname()[1]
         dead = await asyncio.start_server(
-            partial(forward_script.handle, gate, ("127.0.0.1", closed_port())), "127.0.0.1", 0
+            partial(forward_script.handle, gate, ("127.0.0.1", closed_port()), LOCAL),
+            "127.0.0.1",
+            0,
         )
         dead_port = dead.sockets[0].getsockname()[1]
         result = (await exchange(proxy_port, b"hello"), await exchange(dead_port, b"hello"))
@@ -67,7 +71,9 @@ def test_parses_what_the_proxy_is_told() -> None:
 def test_serve_listens_on_every_given_port() -> None:
     async def scenario() -> bool:
         port = closed_port()
-        task = asyncio.create_task(forward_script.serve([(port, "127.0.0.1", closed_port())]))
+        task = asyncio.create_task(
+            forward_script.serve([(port, "127.0.0.1", closed_port())], LOCAL)
+        )
         await asyncio.sleep(0.2)
         _reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.close()
@@ -81,15 +87,19 @@ def test_serve_listens_on_every_given_port() -> None:
 
 
 def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = []
+    seen: list[object] = []
 
-    async def fake_serve(specs: list[tuple[int, str, int]]) -> None:
+    async def fake_serve(
+        specs: list[tuple[int, str, int]], allowed: list[forward_script.Network]
+    ) -> None:
         seen.extend(specs)
+        seen.extend(allowed)
 
     monkeypatch.setattr(forward_script, "serve", fake_serve)
     monkeypatch.setenv("LABWIPE_FORWARD", "9000:app:80")
+    monkeypatch.setenv("LABWIPE_ALLOW", "10.0.0.1")
     forward_script.main()
-    assert seen == [(9000, "app", 80)]
+    assert seen == [(9000, "app", 80), *forward_script.parse_allowed("10.0.0.1")]
 
 
 @pytest.mark.parametrize("name", ["forward_script.py", "probe_script.py"])

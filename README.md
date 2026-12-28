@@ -13,7 +13,7 @@ uv tool install git+https://github.com/umpty/labwipe@release
 uv tool upgrade labwipe
 ```
 
-It needs Docker Engine 28 or newer on this computer, and the `docker` command. Linux and macOS, Python 3.15.
+It needs Docker Engine 28 or newer on this computer, and the `docker` command, and Python 3.15. It was tested on Linux only (Engine 28 and 29). macOS and Docker Desktop were not tested.
 
 ## Usage
 
@@ -26,14 +26,14 @@ webgoat      web, java     303 MB   arm64 amd64
 dvga         graphql       419 MB   amd64
 $ labwipe start vampi
 http://127.0.0.1:18001   checked: not reachable from the network, no internet
-id d52ed758   589,848 tries, none got through
+id d52ed758   18,410 tries, none got through
 $ labwipe remove --all
 removed 2 containers, 2 networks, 0 volumes, 2 images (60 MB). Nothing left.
 ```
 
 `start` opens the lab on 127.0.0.1 only, and then tries to break the promise. It connects from this computer to its own address on the local network, from another container to every address of this computer and every Docker gateway, and from inside the lab to this computer, its router and the internet, on the common ports (`--full`: all 65,535), over TCP, with a DNS question over UDP and two names to resolve. When one try gets through, or one could not be made, the lab is removed again and the exit code is 3.
 
-`remove` takes the objects that carry the labels of labwipe and nothing else, reads Docker again, and says `Nothing left.` only when that is true. Images that were there before stay. It also compares the engine with how it was before the first lab: what you had is still there.
+`remove` takes the objects that carry the labels of labwipe, a name of exactly the form it gives and the same id, and nothing else: a container you made from a committed lab image stays, with its data. It reads Docker again, and says `Nothing left.` only when Docker has nothing of it and no pull of its can still arrive. Images that were there before stay, and so does an image that has a tag of yours or that a container uses; it says so. It also compares the engine with how it was before the first lab: what you had is still there.
 
 | Command | Does |
 |---|---|
@@ -47,9 +47,13 @@ removed 2 containers, 2 networks, 0 volumes, 2 images (60 MB). Nothing left.
 
 Exit codes: 0 done, 1 failed or refused, 2 wrong usage, 3 isolation not proven (the lab was removed).
 
-## What is not tried
+## What the proof sees, and what it does not
 
-Only TCP ports are tried from outside, and UDP only as a DNS question from inside. Another computer on the network is not available to labwipe: the tries come from this computer and from containers, which pass the same firewall rules. A lab is not a sandbox against a hostile image: images are pinned by digest, run without capabilities and under limits, and the proof is about the network.
+The tries come from this computer and from containers on this engine. There is no second computer, so a neighbour on your network is played in a test, not in every start: the `prove` workflow runs the engine in a container, puts a second container next to it that adds routes through it, and tries the lab from there, on Docker 28 and 29, with the default settings, with `DOCKER_INSECURE_NO_IPTABLES_RAW`, `allow-direct-routing` and `nat-unprotected`, and after `iptables -t raw -F`. A container on a bridge network does not meet the same firewall rules as a computer next to you, so a start can say that nothing got through while a changed firewall lets a neighbour in. For that reason the proxy in front of the lab closes every connection that does not come from the gateway of its own network, and `start` refuses an engine that says `DOCKER_INSECURE_NO_IPTABLES_RAW` is set.
+
+Not tried: UDP ports (a DNS question from inside only), IPv6 neighbours, Docker Desktop, Colima and OrbStack, `live-restore`.
+
+A lab is open on 127.0.0.1 to every program on this computer, and to a web page in your own browser: a page can send requests to `http://127.0.0.1:PORT`. Open labs only for as long as you need them. A lab is not a sandbox against a hostile image: images are pinned by digest, run without most capabilities and under limits, and the proof is about the network.
 
 ## Development
 

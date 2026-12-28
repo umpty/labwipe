@@ -1,5 +1,6 @@
 import importlib.resources
 import json
+import secrets
 import socket
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -143,8 +144,9 @@ def network_args() -> list[str]:
 
 def probe_command(subject: Subject, network: str) -> list[str]:
     values = marks.labels(subject.instance, subject.lab, "probe")
+    name = f"labwipe-{subject.instance}-probe-{secrets.token_hex(3)}"
     return [
-        "run", "--rm", "-i", "--pull", "never", *marks.label_args(values),
+        "run", "--rm", "-i", "--pull", "never", "--name", name, *marks.label_args(values),
         "--network", network, *hardening(), *network_args(),
         "--user", NOBODY, "--memory", PROBE_MEMORY, "--memory-swap", PROBE_MEMORY,
         "--cpus", PROBE_CPUS, "--pids-limit", PROBE_PIDS,

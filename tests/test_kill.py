@@ -1,8 +1,6 @@
 import contextlib
-import time
 from pathlib import Path
 
-from labwipe import remove as remove_module
 from labwipe.context import Context
 from labwipe.deploy import start_lab
 from labwipe.engine import Engine
@@ -55,12 +53,9 @@ def test_a_kill_at_every_step_of_start_is_cleaned_by_remove_all(tmp_path: Path) 
         ctx2 = Context(
             ctx.engine, ctx.facts, State(ctx.facts.engine_id, tmp_path / f"run{step}"),
             read_host=make_view, sleep=lambda _: None, say=lambda _: None,
+            processes=list,
         )  # fmt: skip
         report = remove(ctx2, Selection(), keep_fetched=False)
-        if not report.clean:
-            assert all("may still finish" in row for row in report.left), (step, report.left)
-            ctx2.now = lambda: time.time() + remove_module.PULL_GRACE + 1
-            report = remove(ctx2, Selection(), keep_fetched=False)
         assert report.clean, (step, report.left)
         assert snapshot(fake) == before, step
         assert not ctx2.state.directory.exists(), step

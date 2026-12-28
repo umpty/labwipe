@@ -64,7 +64,7 @@ def test_a_compose_file_becomes_a_lab(ctx: Context, fake: Fake, folder: Path) ->
     assert web.env == (("A", "1"),)
     assert web.volumes == ("/var/lib/x",)
     assert db.env == (("MYSQL_ROOT_PASSWORD", "x"),)
-    assert (web.memory_mb, web.cpus) == (512, 1.0)
+    assert (web.memory_mb, web.cpus) == (384, 0.5)
     assert [(p.service, p.port, p.path) for p in lab.publish] == [("web", 8000, "")]
 
 
@@ -206,11 +206,6 @@ def test_too_many_or_too_large_a_lab_is_refused(ctx: Context, fake: Fake, folder
     for number in range(4):
         body["services"][f"extra{number}"] = {"image": f"x@{DIGEST}"}
     with pytest.raises(Refused, match="1 to 5 services"):
-        load(ctx, fake, folder, body)
-    body["services"] = {
-        f"s{n}": {"image": f"x@{DIGEST}", "ports": [{"target": 80}]} for n in range(5)
-    }
-    with pytest.raises(Refused, match="over the limit"):
         load(ctx, fake, folder, body)
     with pytest.raises(Refused, match="1 to 5 services"):
         load(ctx, fake, folder, {"services": {}})

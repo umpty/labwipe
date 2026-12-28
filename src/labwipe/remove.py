@@ -1,10 +1,11 @@
+import re
 from dataclasses import dataclass, field
 
 from labwipe import marks
 from labwipe.context import Context
 from labwipe.engine import EngineError, labels_of, name_of, object_id
 from labwipe.images import inspect_image
-from labwipe.jsonview import text
+from labwipe.jsonview import sequence, text
 from labwipe.state import Pulled
 
 KINDS = ("container", "network", "volume")
@@ -15,7 +16,6 @@ NOT_LOOKED_AT = (
     "layers of a pull that was interrupted",
 )
 REMOVE_WAIT = 90.0
-PULL_GRACE = 900.0
 SETTLE = 1.0
 
 
@@ -26,8 +26,8 @@ class Selection:
     instance: str | None = None
     lab: str | None = None
 
-    def matches(self, found: dict[str, str]) -> bool:
-        their = marks.instance_of(found)
+    def matches(self, found: dict[str, str], name: str) -> bool:
+        their = marks.instance_of(found, name)
         if their is None:
             return False
         if self.instance is not None and their != self.instance:
@@ -75,7 +75,7 @@ def gather(ctx: Context, selection: Selection, *, keep_fetched: bool) -> Found:
         objects[kind] = [
             item
             for item in ctx.engine.owned(kind, selection.instance)
-            if selection.matches(labels_of(item))
+            if selection.matches(labels_of(item), name_of(item))
         ]
     images = eligible_images(ctx, keep_fetched=keep_fetched)
     return Found(objects, images)
@@ -84,7 +84,7 @@ def gather(ctx: Context, selection: Selection, *, keep_fetched: bool) -> Found:
 def still_ours(ctx: Context, kind: str, item: dict[str, object], selection: Selection) -> bool:
     """Reads the object again right before it is removed, and judges it by its labels only."""
     again = ctx.engine.inspect(kind, [object_id(kind, item)])
-    return bool(again) and selection.matches(labels_of(again[0]))
+    return bool(again) and selection.matches(labels_of(again[0]), name_of(again[0]))
 
 
 def remove_objects(ctx: Context, found: Found, selection: Selection, report: Report) -> None:
@@ -116,22 +116,44 @@ def in_use(ctx: Context, ignore: set[str] | None = None) -> set[str]:
     return {text(item, "Image") for item in ctx.engine.inspect("container", ids)}
 
 
+def user_tags(image: dict[str, object]) -> list[str]:
+    """Names of the image that somebody gave it with a tag. A name by digest is ours."""
+    return [
+        str(tag)
+        for tag in sequence(image, "RepoTags")
+        if "@" not in str(tag) and not str(tag).endswith(":<none>")
+    ]
+
+
+def pull_may_come(ctx: Context, image: Pulled) -> str:
+    """Why an image that is not there yet may still arrive, or an empty string."""
+    try:
+        running = ctx.processes()
+    except OSError:
+        return "the running processes could not be read, so a pull may still come"
+    for row in running:
+        if image.ref in row and re.search(r"\bpull\b", row):
+            return "a pull is still running, run labwipe remove again when it is done"
+    return ""
+
+
 def remove_images(ctx: Context, found: Found, report: Report) -> None:
     pulled = ctx.state.pulled()
     busy = in_use(ctx)
     for image in found.images:
         present = inspect_image(ctx, image.ref)
+        name = image.ref.split("@")[0]
         if present is None:
-            if image.pending and ctx.now() - image.at < PULL_GRACE:
-                name = image.ref.split("@")[0]
-                report.left.append(
-                    f"image {name}: a pull was interrupted and may still finish, "
-                    "run labwipe remove again in a few minutes"
-                )
+            if image.pending and (why := pull_may_come(ctx, image)):
+                report.left.append(f"image {name}: {why}")
                 continue
             pulled = [item for item in pulled if item.ref != image.ref]
             continue
         ident = text(present, "Id")
+        if user_tags(present):
+            report.kept.append(f"{name} has a tag of yours")
+            pulled = [item for item in pulled if item.ref != image.ref]
+            continue
         if ident in busy:
             report.kept.append(f"{image.ref.split('@')[0]} is used by another container")
             continue
@@ -174,7 +196,7 @@ def verify_left(ctx: Context, selection: Selection, report: Report, *, keep_fetc
     """Reads the engine again and lists whatever labwipe made and is still there."""
     for kind in KINDS:
         for item in ctx.engine.owned(kind, selection.instance):
-            if selection.matches(labels_of(item)):
+            if selection.matches(labels_of(item), name_of(item)):
                 report.left.append(f"{kind} {name_of(item) or object_id(kind, item)[:19]}")
     kept = " ".join(report.kept)
     for image in eligible_images(ctx, keep_fetched=keep_fetched):
@@ -189,11 +211,20 @@ def tidy_state(ctx: Context) -> None:
         ctx.state.tidy()
 
 
+def note_fetched(ctx: Context, report: Report, *, keep_fetched: bool) -> None:
+    if not keep_fetched:
+        return
+    stays = [i for i in ctx.state.pulled() if i.via == "fetch" and inspect_image(ctx, i.ref)]
+    if stays:
+        report.kept.append(f"{len(stays)} fetched images stay, labwipe remove --all removes them")
+
+
 def remove(
     ctx: Context, selection: Selection, *, keep_fetched: bool, dry_run: bool = False
 ) -> Report:
     report = Report(dry_run=dry_run)
     found = gather(ctx, selection, keep_fetched=keep_fetched)
+    note_fetched(ctx, report, keep_fetched=keep_fetched)
     if dry_run:
         for kind in KINDS:
             report.counts[kind] = len(found.objects[kind])
