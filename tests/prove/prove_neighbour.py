@@ -93,6 +93,11 @@ def start_engine(version: str, setting: str) -> str:
         f"docker:{version}-dind", *extra,
     )  # fmt: skip
     for _ in range(60):
+        if inside("docker", "info", check=False).returncode == 0:
+            inside("chmod", "666", "/var/run/docker.sock")
+            break
+        time.sleep(1)
+    for _ in range(10):
         if engine("info", check=False).returncode == 0:
             break
         time.sleep(1)

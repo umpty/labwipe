@@ -33,10 +33,11 @@ jobs:
       - name: engine
         run: |
           if [ "$ENGINE" = 28 ]; then
-            sudo apt-get update -qq
-            version=$(apt-cache madison docker-ce | awk '$3 ~ /^5:28\./ {print $3; exit}')
-            sudo apt-get install -y -qq --allow-downgrades docker-ce="$version" docker-ce-cli="$version"
-            sudo systemctl restart docker
+            curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-28.5.2.tgz | tar xz -C /tmp
+            sudo systemctl stop docker.socket docker containerd
+            sudo install -m 755 /tmp/docker/* /usr/local/bin/
+            sudo sh -c 'nohup /usr/local/bin/dockerd --host=unix:///var/run/docker.sock > /tmp/dockerd.log 2>&1 &'
+            for _ in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 1; done
           fi
           server=$(docker version --format '{{.Server.Version}}')
           echo "engine $server"

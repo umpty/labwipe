@@ -4,7 +4,6 @@ Every step compares the engine before and after with plain docker commands, not 
 """
 
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -390,7 +389,16 @@ def prove_strangers(image: str) -> None:
         "sleep",
         "600",
     )
-    sh("docker", "exec", "labwipe-prove-work", "sh", "-c", "echo mine > /data/file")
+    sh(
+        "docker",
+        "exec",
+        "--user",
+        "root",
+        "labwipe-prove-work",
+        "sh",
+        "-c",
+        "echo mine > /data/file",
+    )
     try:
         done = cli("remove", "--all", "--yes")
         expect(done, 0, "remove with a container of the user made from a committed lab")
@@ -471,7 +479,7 @@ def main() -> None:
         start_child(sys.argv[2])
         return
     say(sh("docker", "version", "--format", "server {{.Server.Version}}").strip())
-    os.environ.pop("DOCKER_HOST", None)
+
     ok_image = build_image("labwipe-prove-ok", "ok_app.py")
     escape_image = build_image("labwipe-prove-escape", "escape_app.py")
     alive = make_foreign(ok_image)
