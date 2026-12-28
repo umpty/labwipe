@@ -110,9 +110,9 @@ def run_removal(ctx: Context, kind: str, ident: str) -> None:
         ctx.say(f"could not remove {kind} {ident[:12]}: {first.strip()[:200]}")
 
 
-def in_use(ctx: Context) -> set[str]:
+def in_use(ctx: Context, ignore: set[str] | None = None) -> set[str]:
     """Ids of images that any container, of labwipe or not, still uses."""
-    ids = ctx.engine.ids("container")
+    ids = [ident for ident in ctx.engine.ids("container") if ident not in (ignore or set())]
     return {text(item, "Image") for item in ctx.engine.inspect("container", ids)}
 
 
@@ -197,7 +197,16 @@ def remove(
     if dry_run:
         for kind in KINDS:
             report.counts[kind] = len(found.objects[kind])
-        report.counts["image"] = sum(1 for i in found.images if inspect_image(ctx, i.ref))
+        going = {object_id("container", item) for item in found.objects["container"]}
+        busy = in_use(ctx, going)
+        for image in found.images:
+            present = inspect_image(ctx, image.ref)
+            if present is None:
+                continue
+            if text(present, "Id") in busy:
+                report.kept.append(f"{image.ref.split('@')[0]} is used by another container")
+            else:
+                report.counts["image"] += 1
         return report
     remove_objects(ctx, found, selection, report)
     remove_images(ctx, found, report)

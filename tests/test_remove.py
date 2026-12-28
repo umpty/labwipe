@@ -287,3 +287,20 @@ def test_a_pull_that_finished_after_the_kill_is_removed_by_the_next_remove(
     assert report.clean
     assert report.counts["image"] == 1
     assert not fake.images
+
+
+def test_a_dry_run_promises_no_more_than_the_run_does(ctx: Context, fake: Fake) -> None:
+    started = start_lab(ctx, lab("vampi"), free_port())
+    helper_id = str(fake.images[catalog.HELPER]["Id"])
+    ident = fake.make_id()
+    fake.containers[ident] = {
+        "Id": ident, "Name": "/theirs", "Image": helper_id, "Config": {"Labels": {}},
+        "HostConfig": {}, "State": {"Running": True}, "NetworkSettings": {"Networks": {}},
+        "Mounts": [],
+    }  # fmt: skip
+    selection = Selection(instance=started.instance)
+    planned = remove(ctx, selection, keep_fetched=True, dry_run=True)
+    done = remove(ctx, selection, keep_fetched=True)
+    assert planned.counts == done.counts
+    assert planned.kept == done.kept
+    assert planned.counts["image"] == 1
