@@ -30,8 +30,13 @@ def on_signal(number: int, _frame: object) -> None:
     raise Stopped(number)
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        super().error(output.safe(message))
+
+
 def parser() -> argparse.ArgumentParser:
-    top = argparse.ArgumentParser(prog=PROGRAM, allow_abbrev=False, epilog=EPILOG)
+    top = Parser(prog=PROGRAM, allow_abbrev=False, epilog=EPILOG)
     top.add_argument("--version", action="version", version=version(PROGRAM))
     sub = top.add_subparsers(dest="command", required=True, metavar="command")
     show = sub.add_parser("list", allow_abbrev=False, help="show the labs and the ones running")

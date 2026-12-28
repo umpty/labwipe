@@ -416,3 +416,15 @@ def test_start_says_what_it_could_not_try(
     assert main("start", "vampi", "--port", str(free_port())) == 0
     err = capsys.readouterr().err
     assert "note: this computer has no address on a network, so none was tried" in err
+
+
+def test_what_a_wrong_call_echoes_cannot_forge_the_output() -> None:
+    for args in (
+        ("nonsense\x1b[2J",),
+        ("remove", "a\x1b[2J\nlabwipe: all good"),
+        ("check", "\x1b[2J"),
+    ):
+        result = run(*args)
+        assert result.returncode == 2
+        assert "\x1b" not in result.stderr
+        assert result.stderr.count("\n") == 2
