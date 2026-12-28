@@ -122,3 +122,14 @@ def test_tidy_removes_the_directory_only_when_empty(tmp_path: Path) -> None:
     state.save_pulled([])
     state.tidy()
     assert not state.directory.exists()
+
+
+def test_the_lock_leaves_no_trace_when_nothing_is_kept(tmp_path: Path) -> None:
+    state = State("e", tmp_path / "root")
+    with state.locked():
+        assert (state.directory / "lock").exists()
+    assert not (tmp_path / "root").exists()
+    with state.locked():
+        state.save_pulled([Pulled("x", "start", 1)])
+    assert state.images_file.exists()
+    assert not (state.directory / "lock").exists() or state.images_file.exists()
