@@ -368,7 +368,7 @@ def prove_kills(image: str) -> None:
         child.wait()
         done = cli("remove", "--all", "--yes")
         waited = 0
-        while done.returncode != 0 and "may still finish" in done.stdout and waited < 180:
+        while done.returncode != 0 and "is still running" in done.stdout and waited < 180:
             time.sleep(10)
             waited += 10
             done = cli("remove", "--all", "--yes")

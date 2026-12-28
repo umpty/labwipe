@@ -12,8 +12,8 @@ from labwipe.jsonview import mapping, sequence, text
 FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
 MAX_FILE = 1_000_000
 MAX_SERVICES = 5
-MEMORY_MB = 512
-CPUS = 1.0
+MEMORY_MB = 384
+CPUS = 0.5
 FIRST_PORT = 18100
 CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "NET_BIND_SERVICE")
 WORD = re.compile(r"[^a-z0-9]+")
@@ -77,7 +77,28 @@ IGNORED = frozenset(
         "domainname",
     ]
 )
+LIMITS = frozenset(
+    ["deploy", "mem_limit", "memswap_limit", "cpus", "cpu_shares", "pids_limit", "mem_reservation"]
+)
+TOLD = frozenset(["platform", "hostname", "domainname"])
 ALLOWED = frozenset(["image", "environment", "command", "entrypoint", "user", "ports", "volumes"])
+
+
+READS_OUTSIDE = re.compile(r"""(^|[\s{,\[-])["']?(include|extends)["']?\s*:""")
+
+
+def check_raw(found: Path, folder: Path) -> None:
+    """Looks at the file before docker does: include and extends read other files and servers."""
+    if found.is_symlink() or found.resolve().parent != folder.resolve():
+        raise Refused(f"{found.name} is a link or lies outside the folder")
+    for row in found.read_text(encoding="utf-8", errors="replace").splitlines():
+        if row.lstrip().startswith("#"):
+            continue
+        match = READS_OUTSIDE.search(row)
+        if match:
+            raise Refused(
+                f"{found.name} uses {match.group(2)}, which reads files and servers outside it"
+            )
 
 
 def find_file(folder: Path) -> Path:
@@ -85,9 +106,10 @@ def find_file(folder: Path) -> Path:
         raise Refused(f"{folder} is not a folder")
     for name in FILES:
         found = folder / name
-        if found.is_file():
+        if found.is_file() or found.is_symlink():
             if found.stat().st_size > MAX_FILE:
                 raise Refused(f"{found.name} is larger than {MAX_FILE} bytes")
+            check_raw(found, folder)
             return found
     raise Refused(f"there is no {' or '.join(FILES)} in {folder}")
 
@@ -120,7 +142,13 @@ def refuse_top_level(model: dict[str, object]) -> dict[str, dict[str, object]]:
         if key not in {"name", "services", "volumes", "networks", "version"}:
             raise Refused(f"the top level key {key} is not supported")
     for name, network in mapping(model, "networks").items():
-        if name != "default" or mapping(network).get("external") or mapping(network, "driver_opts"):
+        body = mapping(network)
+        if (
+            name != "default"
+            or body.get("external")
+            or body.get("driver_opts")
+            or body.get("driver") not in (None, "bridge")
+        ):
             raise Refused(f"the network {name} is not supported: a lab has one network of its own")
     volumes = {}
     for name, volume in mapping(model, "volumes").items():
@@ -150,16 +178,24 @@ def environment_of(name: str, raw: object) -> tuple[tuple[str, str], ...]:
                 raise Refused(f"{name}: environment {key} takes its value from this computer")
             pairs.append((str(key), str(value)))
     for key, value in pairs:
-        if "${" in value or "$$" in value:
+        if "$" in value:
             raise Refused(f"{name}: environment {key} uses a variable, which is not supported")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             raise Refused(f"{name}: {key!r} is not a name of an environment variable")
     return tuple(pairs)
 
 
+def plain(name: str, key: str, value: str) -> str:
+    if "$" in value:
+        raise Refused(f"{name}: {key} uses a variable, which is not supported")
+    return value
+
+
 def words(name: str, key: str, raw: object) -> tuple[str, ...]:
     if raw is None or raw == "":
         return ()
+    if "$" in json.dumps(raw):
+        raise Refused(f"{name}: {key} uses a variable, which is not supported")
     if isinstance(raw, list):
         return tuple(str(item) for item in raw)
     if isinstance(raw, str):
@@ -186,6 +222,8 @@ def volume_paths(
             raise Refused(f"{name}: the volume {source or '?'} is not declared")
         if source in used:
             raise Refused(f"{name}: the volume {source} is shared, which is not supported")
+        if mapping(entry, "volume").get("subpath"):
+            raise Refused(f"{name}: a subpath of a volume is not supported")
         used.add(source)
         target = text(entry, "target")
         if not target.startswith("/"):
@@ -208,6 +246,18 @@ def ports_of(name: str, raw: list[object], notes: list[str]) -> list[int]:
     return found
 
 
+def read_digest(ctx: Context, ref: str) -> str:
+    """The digest of a tag, from the manifest as json, or from the full text of older buildx."""
+    out = ctx.engine.call(
+        "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"
+    ).out
+    try:
+        return text(json.loads(out), "digest")
+    except ValueError:
+        found = re.search(r"^Digest:\s+(\S+)\s*$", out, re.MULTILINE)
+        return found.group(1) if found else ""
+
+
 def pin(ctx: Context, name: str, ref: str, *, pin_tags: bool) -> str:
     if REF_PATTERN.fullmatch(ref):
         return ref
@@ -216,9 +266,7 @@ def pin(ctx: Context, name: str, ref: str, *, pin_tags: bool) -> str:
             f"{name}: the image {ref} is not pinned by digest; "
             "write it as name@sha256:digest, or use --pin-tags to take the digest it has now"
         )
-    digest = ctx.engine.call(
-        "buildx", "imagetools", "inspect", ref, "--format", "{{.Manifest.Digest}}"
-    ).out.strip()
+    digest = read_digest(ctx, ref)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise EngineError(f"the digest of {ref} could not be read")
     repository = re.sub(r":[^:/]*$", "", ref.split("@", maxsplit=1)[0])
@@ -244,6 +292,11 @@ def service_of(
             raise Refused(f"{name}: {key} is refused: {REFUSED[key]}")
         if key not in ALLOWED and key not in IGNORED:
             raise Refused(f"{name}: {key} is not understood")
+    for key in body:
+        if key in LIMITS:
+            ctx.say(f"{name}: {key} is ignored, labwipe sets the limits")
+        elif key in TOLD:
+            ctx.say(f"{name}: {key} is ignored")
     image = text(body, "image")
     if not image:
         raise Refused(f"{name}: there is no image")
@@ -259,7 +312,7 @@ def service_of(
         env=environment_of(name, body.get("environment")),
         command=(*entry[1:], *words(name, "command", body.get("command"))),
         entrypoint=entry[0] if entry else "",
-        user=text(body, "user"),
+        user=plain(name, "user", text(body, "user")),
         caps=CAPS,
         volumes=volume_paths(name, sequence(body, "volumes"), declared.volumes, declared.used),
     )

@@ -164,6 +164,10 @@ def run_check(args: argparse.Namespace) -> int:
         if not found:
             raise Refused("no lab is running" if args.id is None else f"no lab with id {args.id}")
         for one in found:
+            if not one.running:
+                output.line(f"{one.instance}  {one.lab}  stopped, labwipe reset {one.instance}")
+                code = FAILED
+                continue
             proof = prove(
                 ctx.engine,
                 Subject(one.instance, one.lab, one.forwards, args.full),

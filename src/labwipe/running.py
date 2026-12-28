@@ -37,17 +37,14 @@ def forwards_of(proxy: dict[str, object]) -> tuple[Forward, ...]:
 
 def instances(ctx: Context) -> list[Instance]:
     found = []
-    for item in ctx.engine.owned("container"):
+    containers = ctx.engine.owned("container")
+    for item in containers:
         labels = labels_of(item)
         if labels.get(marks.ROLE) != "proxy":
             continue
-        state = mapping(item, "State")
+        mine = [c for c in containers if labels_of(c).get(marks.ID) == labels[marks.ID]]
+        running = all(mapping(c, "State").get("Running") is True for c in mine)
         found.append(
-            Instance(
-                labels[marks.ID],
-                labels.get(marks.LAB, ""),
-                forwards_of(item),
-                state.get("Running") is True,
-            )
+            Instance(labels[marks.ID], labels.get(marks.LAB, ""), forwards_of(item), running)
         )
     return sorted(found, key=lambda one: (one.lab, one.instance))

@@ -185,7 +185,9 @@ def run(config: dict[str, object]) -> dict[str, object]:
     answer["unresolved"] = unresolved
     udp = config.get("udp", [])
     assert isinstance(udp, list)  # noqa: S101
-    answer["udp"] = [ask_dns(item["label"], item["address"]) for item in udp]
+    answer["udp"] = [
+        ask_dns(item["label"], item["address"], int(item.get("port", 53))) for item in udp
+    ]
     names = config.get("names", [])
     assert isinstance(names, list)  # noqa: S101
     answer["names"] = {str(name): resolve(str(name)) for name in names}

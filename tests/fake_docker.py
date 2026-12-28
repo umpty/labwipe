@@ -79,6 +79,8 @@ class Fake:
     stdin: str | None = None
     compose: dict[str, Any] = field(default_factory=dict)
     compose_raw: str = ""
+    warnings: list[str] = field(default_factory=list)
+    buildx_style: str = "json"
     digests: dict[str, str] = field(default_factory=dict)
 
     def __call__(self, args: Sequence[str], *, stdin: str | None, timeout: float) -> Result:
@@ -116,6 +118,7 @@ class Fake:
             "OSType": "linux",
             "Architecture": "aarch64" if self.arch == "arm64" else "x86_64",
             "ID": self.engine_id,
+            "Warnings": self.warnings,
         }
         return Result(0, json.dumps(info), "")
 
@@ -240,7 +243,11 @@ class Fake:
             "Id": ident, "Name": rest[-1], "Driver": "bridge", "Internal": "--internal" in flags,
             "Options": dict(item.split("=", 1) for item in flags.get("--opt", [])),
             "Labels": labels,
-            "IPAM": {"Config": [{"Gateway": "172.30.0.1"}] if "--internal" not in flags else []},
+            "IPAM": {
+                "Config": [{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}]
+                if "--internal" not in flags
+                else [{"Subnet": "172.31.0.0/24"}]
+            },
         }  # fmt: skip
         return Result(0, ident + "\n", "")
 
@@ -304,7 +311,11 @@ class Fake:
 
     def do_buildx(self, args: list[str]) -> Result:
         digest = self.digests.get(args[3])
-        return Result(0, digest + "\n", "") if digest else Result(1, "", "Error: not found")
+        if not digest:
+            return Result(1, "", "Error: not found")
+        if self.buildx_style == "text":
+            return Result(0, f"Name:      {args[3]}\nMediaType: x\nDigest:    {digest}\n", "")
+        return Result(0, json.dumps({"mediaType": "x", "digest": digest, "size": 1}) + "\n", "")
 
     def do_logs(self, _args: list[str]) -> Result:
         return Result(0, "log line\n", "")

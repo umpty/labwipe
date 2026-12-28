@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from labwipe import engine as engine_module
+from labwipe.context import read_processes
 from labwipe.engine import Engine, EngineError, Result, subprocess_runner
 from tests.fake_docker import Fake
 
@@ -88,7 +89,7 @@ def test_a_signal_during_a_slow_docker_ends_labwipe_with_128_plus_the_number(
     tmp_path: Path, signal_number: signal.Signals, code: int
 ) -> None:
     shim = tmp_path / "docker"
-    shim.write_text("#!/bin/sh\nexec sleep 30\n")
+    shim.write_text(f"#!/bin/sh\ntouch {tmp_path}/started\nexec sleep 30\n")
     shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
     env = {
         **os.environ,
@@ -98,9 +99,26 @@ def test_a_signal_during_a_slow_docker_ends_labwipe_with_128_plus_the_number(
     with subprocess.Popen(
         [SCRIPT, "start", "vampi"], env=env, stderr=subprocess.PIPE, text=True
     ) as child:
-        time.sleep(1.5)
+        deadline = time.monotonic() + 60
+        while not (tmp_path / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
         child.send_signal(signal_number)
         child.wait(timeout=20)
         assert child.returncode == code
         assert child.stderr is not None
         assert "Traceback" not in child.stderr.read()
+
+
+def test_the_processes_are_read_with_ps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    assert any("python" in row for row in read_processes())
+    shim = tmp_path / "ps"
+    shim.write_text("#!/bin/sh\nexit 1\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(OSError, match="ps failed"):
+        read_processes()
+    shim.write_text("#!/bin/sh\n/bin/sleep 30\n")
+    monkeypatch.setattr("labwipe.context.PS_WAIT", 1)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
+    with pytest.raises(OSError, match="too long"):
+        read_processes()

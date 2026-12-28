@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from labwipe import marks
+from labwipe.jsonview import sequence
 
 MINIMUM_ENGINE = (28, 0)
 DEFAULT_TIMEOUT = 120.0
@@ -60,6 +61,7 @@ class Facts:
     os: str
     arch: str
     engine_id: str
+    warnings: tuple[str, ...] = ()
 
 
 class Engine:
@@ -97,6 +99,7 @@ class Engine:
             os=str(info.get("OSType", "")),
             arch=ARCHITECTURES.get(str(info.get("Architecture", "")), ""),
             engine_id=str(info.get("ID", "")),
+            warnings=tuple(str(row) for row in sequence(info, "Warnings")),
         )
 
     def endpoint_is_local(self) -> bool:
@@ -132,7 +135,7 @@ class Engine:
         wanted = marks.MARK if instance is None else f"{marks.ID}={instance}"
         found = []
         for item in self.inspect(kind, self.ids(kind, f"label={wanted}")):
-            their = marks.instance_of(labels_of(item))
+            their = marks.instance_of(labels_of(item), name_of(item))
             if their is not None and instance in (None, their):
                 found.append(item)
         return found
@@ -182,6 +185,12 @@ def require_usable(engine: Engine) -> Facts:
             "the same network segment can reach ports published to 127.0.0.1. "
             "Update Docker to 28 or newer"
         )
+    for warning in facts.warnings:
+        if "DOCKER_INSECURE_NO_IPTABLES_RAW" in warning:
+            raise Refused(
+                "this engine runs with DOCKER_INSECURE_NO_IPTABLES_RAW set, which opens ports "
+                "published to 127.0.0.1 to the network. Unset it and restart Docker"
+            )
     if not facts.arch or not facts.engine_id:
         raise Refused("the architecture or the id of the engine could not be read")
     return facts
