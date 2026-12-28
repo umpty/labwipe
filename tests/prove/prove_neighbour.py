@@ -232,35 +232,10 @@ def prove(version: str, setting: str) -> None:
         dind_ip = start_engine(version, setting)
         engine("pull", "--quiet", HELPER)
         start_neighbour(dind_ip)
+        serve = ["--pull", "never", HELPER, "python", "-m", "http.server", "8000"]
+        engine("run", "-d", "--name", "control-open", "-p", f"0.0.0.0:{CONTROL}:8000", *serve)
         engine(
-            "run",
-            "-d",
-            "--name",
-            "control-open",
-            "-p",
-            f"0.0.0.0:{CONTROL}:8000",
-            "--pull",
-            "never",
-            HELPER,
-            "python",
-            "-m",
-            "http.server",
-            "8000",
-        )
-        engine(
-            "run",
-            "-d",
-            "--name",
-            "control-local",
-            "-p",
-            f"127.0.0.1:{LAB_PORT + 50}:8000",
-            "--pull",
-            "never",
-            HELPER,
-            "python",
-            "-m",
-            "http.server",
-            "8000",
+            "run", "-d", "--name", "control-local", "-p", f"127.0.0.1:{LAB_PORT + 50}:8000", *serve
         )
         time.sleep(3)
         opened = ask([f"{dind_ip}:{CONTROL}"])
