@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from labwipe import cli
+from labwipe import cli, commands
 from labwipe.engine import Engine
 from labwipe.marks import ID
 from tests.fake_docker import Fake, answer
@@ -98,7 +98,7 @@ def test_a_closed_pipe_ends_quietly(tmp_path: Path) -> None:
 
 @pytest.fixture
 def engine(fake: Fake, monkeypatch: pytest.MonkeyPatch) -> Fake:
-    monkeypatch.setattr(cli, "Engine", lambda: Engine(fake))
+    monkeypatch.setattr(commands, "Engine", lambda: Engine(fake))
     return fake
 
 
@@ -125,7 +125,7 @@ def test_start_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert main("start", "vampi", "--port", str(port), "--json") == 0
     document = json.loads(capsys.readouterr().out)
     assert document["urls"] == [f"http://127.0.0.1:{port}"]
-    assert document["checked"]["result"] == cli.CHECKED
+    assert document["checked"]["result"] == commands.CHECKED
     assert "UDP ports of the outside probes" in document["not_tried"]
 
 
@@ -179,7 +179,7 @@ def test_check_proves_again_and_removes_a_lab_that_fails(
     assert main("check") == 0
     assert "checked: not reachable from the network, no internet" in capsys.readouterr().out
     assert main("check", "--json") == 0
-    assert json.loads(capsys.readouterr().out)["checked"]["result"] == cli.CHECKED
+    assert json.loads(capsys.readouterr().out)["checked"]["result"] == commands.CHECKED
     engine.probe_answers = [
         lambda _c: answer(),
         lambda _c: answer(names={"example.com": ["1.2.3.4"]}),
@@ -245,7 +245,9 @@ def test_remove_without_a_terminal_needs_yes(
     main("start", "vampi", "--port", str(free_port()))
     capsys.readouterr()
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    assert main("remove", "--all") == 2
+    with pytest.raises(SystemExit) as caught:
+        main("remove", "--all")
+    assert caught.value.code == 2
     assert "give --yes" in capsys.readouterr().err
     assert engine.containers
 
@@ -306,13 +308,13 @@ def test_signals_end_the_command_with_128_plus_the_number(monkeypatch: pytest.Mo
     def stopped(_args: object) -> int:
         raise cli.Stopped(15)
 
-    monkeypatch.setattr(cli, "dispatch", stopped)
+    monkeypatch.setattr(commands, "dispatch", stopped)
     assert main("list") == 143
 
     def interrupted(_args: object) -> int:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, "dispatch", interrupted)
+    monkeypatch.setattr(commands, "dispatch", interrupted)
     assert main("list") == 130
     with pytest.raises(cli.Stopped):
         cli.on_signal(15, None)

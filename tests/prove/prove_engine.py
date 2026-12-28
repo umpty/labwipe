@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -28,6 +29,7 @@ from labwipe.state import State
 HERE = Path(__file__).parent
 ALL_ADDRESSES = "0.0.0.0"  # noqa: S104
 CLI = str(Path(sys.executable).with_name("labwipe"))
+START_BUDGET_MS = 200
 KILL_AFTER = (0.3, 0.8, 1.5, 2.5, 4.0, 6.0, 9.0)
 PROBE = (
     "import socket,sys\n"
@@ -112,6 +114,14 @@ def answer_of(port: int) -> str:
         return str(reply.read().decode())
 
 
+def http_status(port: int) -> int:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as reply:
+            return int(reply.status)
+    except urllib.error.HTTPError as error:
+        return int(error.code)
+
+
 def independent_probe(image: str, address: str, port: int) -> str:
     """A container of its own, on the default network, tries one address."""
     return sh(
@@ -163,12 +173,15 @@ def prove_real_labs(image: str) -> None:
         if arch not in lab.arches:
             continue
         before = world()
+        began = time.perf_counter()
         started = cli("start", lab.name, "--full")
+        seconds = time.perf_counter() - began
+        say(f"BUDGET start {lab.name}, with the pull and every port: {seconds:.0f} s")
         expect(started, 0, f"{lab.name} starts and the isolation is proven on every port")
         url = started.stdout.split()[0]
         port = int(url.rsplit(":", 1)[1])
-        if not answer_of(port):
-            raise SystemExit(f"FAILED {lab.name} gave an empty answer")
+        status = http_status(port)
+        require(100 <= status < 600, f"{lab.name} answers with HTTP {status} on {url}")
         view = read_host()
         for address in (*view.addresses, *view.routers):
             result = independent_probe(image, address, port)
@@ -179,7 +192,9 @@ def prove_real_labs(image: str) -> None:
         count = len(view.addresses)
         say(f"ok: {lab.name} cannot be reached by another container on {count} addresses")
         expect(cli("check", "--full"), 0, f"{lab.name} is proven again")
+        began = time.perf_counter()
         done = cli("remove", "--all", "--yes")
+        say(f"BUDGET remove {lab.name}: {time.perf_counter() - began:.1f} s")
         expect(done, 0, f"{lab.name} is removed")
         if "Nothing left." not in done.stdout:
             raise SystemExit("FAILED remove did not say that nothing is left")
@@ -294,6 +309,45 @@ def prove_tampering(image: str) -> None:
     same(before, "after check removed the tampered lab")
 
 
+def prove_budgets() -> None:
+    times = []
+    for _ in range(50):
+        began = time.perf_counter()
+        subprocess.run([CLI, "--version"], capture_output=True, check=True)
+        times.append((time.perf_counter() - began) * 1000)
+    times.sort()
+    say(f"BUDGET --version: median {times[25]:.0f} ms, p99 {times[49]:.0f} ms of 50 runs")
+    require(times[25] < START_BUDGET_MS, f"the median start is under {START_BUDGET_MS} ms")
+
+
+def prove_compose(image: str) -> None:
+    """A folder with a compose file becomes a lab, and a dangerous one is refused untouched."""
+    before = world()
+    with tempfile.TemporaryDirectory(prefix="labwipe-prove-") as folder:
+        file = Path(folder) / "docker-compose.yml"
+        base = f"services:\n  app:\n    image: {image}\n    ports: ['8000']\n"
+        file.write_text(base + "    environment:\n      A: x\n")
+        started = cli("start", "--from", folder, "--full")
+        expect(started, 0, "a lab from a compose file starts and is proven")
+        expect(cli("check", "--full"), 0, "and is proven again")
+        done = cli("remove", "--all", "--yes")
+        expect(done, 0, "and is removed")
+        same(before, "after the lab from a compose file")
+        for extra, reason in (
+            ("    privileged: true\n", "privileged"),
+            ("    network_mode: host\n", "network_mode"),
+            ("    cap_add: [SYS_ADMIN]\n", "cap_add"),
+            ("    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n", "bind"),
+            ("    volumes:\n      - /:/host\n", "bind"),
+            ("    pid: host\n", "pid"),
+        ):
+            file.write_text(base + extra)
+            refused = cli("start", "--from", folder)
+            expect(refused, 1, f"a compose file with {reason} is refused")
+            require(reason in refused.stderr, f"and the message names {reason}")
+            same(before, f"after the refused {reason}")
+
+
 def prove_kills(image: str) -> None:
     before = world()
     for delay in KILL_AFTER:
@@ -351,9 +405,11 @@ def main() -> None:
     try:
         experiment_isolated_publish(ok_image)
         before = world()
+        prove_budgets()
         prove_real_labs(ok_image)
         prove_escape(ok_image, escape_image)
         prove_negative_controls(ok_image)
+        prove_compose(ok_image)
         prove_tampering(ok_image)
         prove_kills(ok_image)
         prove_digests(ok_image)

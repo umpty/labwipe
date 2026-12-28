@@ -77,6 +77,9 @@ class Fake:
     counter: int = 0
     pull_fails: bool = False
     stdin: str | None = None
+    compose: dict[str, Any] = field(default_factory=dict)
+    compose_raw: str = ""
+    digests: dict[str, str] = field(default_factory=dict)
 
     def __call__(self, args: Sequence[str], *, stdin: str | None, timeout: float) -> Result:
         del timeout
@@ -267,7 +270,8 @@ class Fake:
                 "Labels": dict(i.split("=", 1) for i in flags.get("--label", [])),
                 "Env": flags.get("--env", []),
             },
-            "HostConfig": {"PortBindings": bindings, "Privileged": False, "Binds": flags.get("--volume") or None,
+            "HostConfig": {"PortBindings": bindings, "Privileged": False,
+                           "Binds": flags.get("--volume") or None,
                            "NetworkMode": network},
             "State": {"Running": False},
             "NetworkSettings": {"Networks": {network: {"IPAddress": self.address(9, 2)}}},
@@ -294,6 +298,13 @@ class Fake:
                 for target in targets:
                     self.listen(str(item["Id"]), int(target["HostPort"]))
         return Result(0, "", "")
+
+    def do_compose(self, _args: list[str]) -> Result:
+        return Result(0, self.compose_raw or json.dumps(self.compose), "")
+
+    def do_buildx(self, args: list[str]) -> Result:
+        digest = self.digests.get(args[3])
+        return Result(0, digest + "\n", "") if digest else Result(1, "", "Error: not found")
 
     def do_logs(self, _args: list[str]) -> Result:
         return Result(0, "log line\n", "")

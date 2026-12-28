@@ -77,6 +77,17 @@ def validate(lab: Lab) -> None:
             )
         if service.cpus <= 0 or service.memory_mb <= 0 or not 0 < service.pids <= MAX_PIDS:
             raise Refused(f"{lab.name}: {service.name} has no usable limits")
+    for service in lab.services:
+        strings = [
+            service.image,
+            service.user,
+            service.entrypoint,
+            *service.command,
+            *service.volumes,
+        ]
+        strings += [part for pair in service.env for part in pair]
+        if any("\x00" in value for value in strings):
+            raise Refused(f"{lab.name}: {service.name} has a value with a null byte")
     for item in lab.publish:
         if item.service not in names or not 0 < item.port <= MAX_PORT:
             raise Refused(f"{lab.name}: the published port {item.port} has no service")

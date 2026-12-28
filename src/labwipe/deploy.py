@@ -30,6 +30,7 @@ from labwipe.state import Baseline
 
 READY_WAIT = 240.0
 HTTP_WAIT = 5.0
+TCP_WAIT = 1.0
 PORT_TRIES = 200
 LISTEN_BASE = 9000
 LOG_LINES = "6"
@@ -187,10 +188,31 @@ def failed_container(ctx: Context, instance: str) -> str | None:
     return None
 
 
+def answers_tcp(port: int) -> bool:
+    """The proxy closes at once when the lab is not up, so a connection that stays is a lab."""
+    try:
+        with socket.create_connection((LOOPBACK, port), timeout=HTTP_WAIT) as sock:
+            sock.settimeout(TCP_WAIT)
+            try:
+                return sock.recv(1) != b""
+            except TimeoutError:
+                return True
+    except OSError:
+        return False
+
+
+def answers(forward: Forward) -> bool:
+    return (
+        answers_http(forward.host_port, forward.path)
+        if forward.path
+        else answers_tcp(forward.host_port)
+    )
+
+
 def wait_until_ready(ctx: Context, instance: str, forwards: tuple[Forward, ...]) -> None:
     started = ctx.clock()
     while True:
-        if all(answers_http(f.host_port, f.path) for f in forwards):
+        if all(answers(f) for f in forwards):
             return
         stopped = failed_container(ctx, instance)
         if stopped:

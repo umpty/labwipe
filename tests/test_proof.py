@@ -3,6 +3,8 @@ import pytest
 from labwipe import marks
 from labwipe.proof import Proof, check_container, parse_answer
 
+WIDE = "0.0.0.0"  # noqa: S104
+
 
 def container(role: str, **host: object) -> dict[str, object]:
     return {
@@ -44,13 +46,13 @@ def test_sharing_the_host_is_a_finding(mode: dict[str, object]) -> None:
 
 def test_only_the_proxy_may_publish_and_only_on_loopback() -> None:
     ours = {"9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18000"}]}
-    wide = {"9000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18000"}]}
+    wide = {"9000/tcp": [{"HostIp": WIDE, "HostPort": "18000"}]}
     item = container("proxy", PortBindings=ours)
     item["NetworkSettings"] = {"Networks": {"inner": {}, "front": {}}}
     assert findings(item) == []
     item = container("proxy", PortBindings=wide)
     item["NetworkSettings"] = {"Networks": {"inner": {}, "front": {}}}
-    assert findings(item) == ["labwipe-x-app publishes 9000/tcp on 0.0.0.0"]
+    assert findings(item) == [f"labwipe-x-app publishes 9000/tcp on {WIDE}"]
     assert findings(container("lab", PortBindings=ours)) == [
         "labwipe-x-app publishes 9000/tcp on 127.0.0.1"
     ]
