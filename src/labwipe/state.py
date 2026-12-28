@@ -76,6 +76,7 @@ class State:
             yield
         finally:
             os.close(descriptor)
+            self.tidy()
 
     def _write(self, target: Path, value: object) -> None:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
