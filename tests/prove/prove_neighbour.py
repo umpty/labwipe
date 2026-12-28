@@ -97,6 +97,8 @@ def start_engine(version: str, setting: str) -> str:
             break
         time.sleep(1)
     else:
+        say(sh("docker", "logs", "--tail", "40", DIND, check=False).stdout)
+        say(sh("docker", "logs", "--tail", "40", DIND, check=False).stderr)
         raise SystemExit("FAILED the engine in the container did not start")
     inside("sysctl", "-w", "net.ipv4.conf.all.route_localnet=1")
     return sh(

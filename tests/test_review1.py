@@ -482,3 +482,13 @@ def test_the_routers_of_both_families_are_read() -> None:
 
     assert hosts.read_host(run, "linux").routers == ("192.168.1.1", "2001:db8::1")
     assert hosts.read_host(run, "darwin").routers == ("192.168.1.1", "2001:db8::1")
+
+
+@pytest.mark.parametrize("tags", [["python@sha256:" + "a" * 64], ["x:<none>"], []])
+def test_a_name_by_digest_is_not_a_tag_of_the_user(
+    ctx: Context, fake: Fake, tags: list[str]
+) -> None:
+    started = start_lab(ctx, lab("vampi"), free_port())
+    tagged(fake, lab("vampi").services[0].image, tags)
+    report = remove(ctx, Selection(instance=started.instance), keep_fetched=True)
+    assert report.counts["image"] == 2

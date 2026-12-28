@@ -116,6 +116,15 @@ def in_use(ctx: Context, ignore: set[str] | None = None) -> set[str]:
     return {text(item, "Image") for item in ctx.engine.inspect("container", ids)}
 
 
+def user_tags(image: dict[str, object]) -> list[str]:
+    """Names of the image that somebody gave it with a tag. A name by digest is ours."""
+    return [
+        str(tag)
+        for tag in sequence(image, "RepoTags")
+        if "@" not in str(tag) and not str(tag).endswith(":<none>")
+    ]
+
+
 def pull_may_come(ctx: Context, image: Pulled) -> str:
     """Why an image that is not there yet may still arrive, or an empty string."""
     try:
@@ -141,7 +150,7 @@ def remove_images(ctx: Context, found: Found, report: Report) -> None:
             pulled = [item for item in pulled if item.ref != image.ref]
             continue
         ident = text(present, "Id")
-        if sequence(present, "RepoTags"):
+        if user_tags(present):
             report.kept.append(f"{name} has a tag of yours")
             pulled = [item for item in pulled if item.ref != image.ref]
             continue

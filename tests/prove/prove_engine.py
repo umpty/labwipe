@@ -183,6 +183,17 @@ def prove_real_labs(image: str) -> None:
         status = http_status(port)
         require(100 <= status < 600, f"{lab.name} answers with HTTP {status} on {url}")
         view = read_host()
+        ref = lab.services[0].image
+        say(
+            sh(
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                "TAGS {{json .RepoTags}} DIGESTS {{json .RepoDigests}}",
+                ref,
+            ).strip()
+        )
         for address in (*view.addresses, *view.routers):
             result = independent_probe(image, address, port)
             if result not in {"open", "closed"}:
