@@ -352,6 +352,10 @@ def prove(
     proof = Proof()
     view = read()
     proof.unproven.extend(f"could not read {item}" for item in view.unread)
+    if not view.unread and not view.addresses:
+        proof.notes.append("this computer has no address on a network, so none was tried")
+    if not view.routers:
+        proof.notes.append("no router was found, so none was tried")
     names = check_statics(engine, subject, proof)
     if names is None:
         return proof

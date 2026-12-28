@@ -15,12 +15,16 @@ from labwipe.remove import Selection, remove
 from tests.fake_docker import Fake, answer
 
 ALL_ADDRESSES = "0.0.0.0"  # noqa: S104
+LAST_TEST_PORT = 60000
 
 
 def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+    while True:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = int(sock.getsockname()[1])
+        if 1024 < port < LAST_TEST_PORT:
+            return port
 
 
 def recording(seen: list[dict[str, Any]]) -> Callable[[dict[str, Any]], str]:
@@ -377,3 +381,12 @@ def test_a_lab_over_the_limits_is_refused_before_anything_is_pulled(
     with pytest.raises(Refused, match="over the limit"):
         start_lab(ctx, big, free_port())
     assert not any(c[0] in ("pull", "create") for c in fake.calls)
+
+
+def test_a_computer_without_a_network_address_is_said_to_have_none_to_try(ctx: Context) -> None:
+    ctx.read_host = lambda: HostView((), (), ())
+    started = start_lab(ctx, lab("vampi"), free_port())
+    assert started.proof.notes == [
+        "this computer has no address on a network, so none was tried",
+        "no router was found, so none was tried",
+    ]

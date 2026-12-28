@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from labwipe import cli, commands
+from labwipe.context import Context
 from labwipe.engine import Engine
+from labwipe.hosts import HostView
 from labwipe.marks import ID
 from tests.fake_docker import Fake, answer
 from tests.test_lab import free_port
@@ -397,3 +399,20 @@ def test_from_needs_a_folder_or_a_lab_but_not_both(
         assert caught.value.code == 2
     assert "start needs a lab name, or --from folder" in capsys.readouterr().err
     assert not engine.calls
+
+
+def test_start_says_what_it_could_not_try(
+    engine: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = commands.make_context
+
+    def make(*, strict: bool) -> Context:
+        ctx = real(strict=strict)
+        ctx.read_host = lambda: HostView((), (), ())
+        return ctx
+
+    assert engine.arch
+    monkeypatch.setattr(commands, "make_context", make)
+    assert main("start", "vampi", "--port", str(free_port())) == 0
+    err = capsys.readouterr().err
+    assert "note: this computer has no address on a network, so none was tried" in err

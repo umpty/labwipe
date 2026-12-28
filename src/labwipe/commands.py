@@ -149,6 +149,8 @@ def run_start(args: argparse.Namespace) -> int:
         for url in one.urls()[1:]:
             output.line(url)
         output.line(f"id {one.instance}   {plural(started.proof.tried, 'try')}, none got through")
+        for item in started.proof.notes:
+            output.note(f"note: {item}")
     return OK
 
 
