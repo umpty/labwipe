@@ -174,7 +174,7 @@ def test_an_image_by_id_must_be_that_image(ctx: Context, fake: Fake) -> None:
         ensure_image(ctx, "sha256:" + "2" * 64, "start")
 
 
-def test_a_pull_that_was_interrupted_before_is_recorded_once(ctx: Context, fake: Fake) -> None:
+def test_a_pull_that_was_interrupted_before_is_recorded_once(ctx: Context) -> None:
     ref = lab("vampi").services[0].image
     ctx.state.save_pulled([Pulled(ref, "start", 0)])
     assert ensure_image(ctx, ref, "start") is True
