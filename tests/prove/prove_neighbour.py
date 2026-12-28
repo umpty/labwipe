@@ -26,10 +26,16 @@ ASK = (
     "import socket,sys\n"
     "for item in sys.argv[1:]:\n"
     " host,port=item.rsplit(':',1)\n"
-    " s=socket.socket(); s.settimeout(2)\n"
-    " try:\n  s.connect((host,int(port))); print('OPEN',item)\n"
-    " except OSError as e:\n  print('closed',item,e.errno)\n"
-    " finally:\n  s.close()\n"
+    " s=socket.socket(); s.settimeout(3)\n"
+    " try:\n"
+    "  s.connect((host,int(port)))\n"
+    "  s.sendall(b'GET / HTTP/1.0\\r\\n\\r\\n')\n"
+    "  data=s.recv(64)\n"
+    "  print('OPEN' if data.startswith(b'HTTP/') else 'shut', item, data[:20])\n"
+    " except OSError as e:\n"
+    "  print('closed',item,e.errno)\n"
+    " finally:\n"
+    "  s.close()\n"
 )
 
 
@@ -139,6 +145,7 @@ def start_engine(version: str, setting: str) -> str:
 
 def ask(targets: list[str]) -> list[str]:
     done = sh("docker", "exec", NEIGHBOUR, "python", "-I", "-c", ASK, *targets)
+    say("\n".join(done.stdout.splitlines()))
     return [row for row in done.stdout.splitlines() if row.startswith("OPEN")]
 
 
@@ -262,6 +269,19 @@ def prove(version: str, setting: str) -> None:
         )
         if not opened:
             raise SystemExit("FAILED the neighbour cannot reach even a port that is open to all")
+        engine("network", "create", "ctl")
+        engine("run", "-d", "--name", "control-direct", "--network", "ctl", *serve)
+        direct = engine(
+            "inspect",
+            "-f",
+            '{{(index .NetworkSettings.Networks "ctl").IPAddress}}',
+            "control-direct",
+        ).stdout.strip()
+        route_to_lab_networks(dind_ip, {"control": direct})
+        time.sleep(2)
+        say(
+            f"CONTROL a container that nobody protects, reached by direct routing: {ask([f'{direct}:8000'])}"
+        )
         say(f"CONTROL a port published to 127.0.0.1 only: {ask([f'127.0.0.1:{LAB_PORT + 50}'])}")
         started = labwipe("start", "vampi", "--port", str(LAB_PORT))
         if started.returncode not in (0, 1, 3):
