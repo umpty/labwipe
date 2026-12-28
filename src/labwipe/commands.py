@@ -47,6 +47,16 @@ def proof_lines(proof: Proof) -> list[str]:
     return shown + ([f"and {len(rows) - SHOWN} more"] if len(rows) > SHOWN else [])
 
 
+def failure_document(proof: Proof) -> dict[str, object]:
+    return {
+        "ok": False,
+        "removed": True,
+        "reached": proof.findings,
+        "not_proven": proof.unproven,
+        "tried": proof.tried,
+    }
+
+
 def started_document(one: Instance, proof: Proof) -> dict[str, object]:
     return {
         "id": one.instance,
@@ -166,8 +176,13 @@ def run_check(args: argparse.Namespace) -> int:
                     output.line(f"{one.instance}  {one.lab}  checked: {CHECKED}  ({tries})")
                 continue
             code = UNPROVEN
-            output.lines(f"{one.instance}  {row}" for row in proof_lines(proof))
             report = remove(ctx, Selection(instance=one.instance), keep_fetched=True)
+            if args.json:
+                output.document(
+                    {**failure_document(proof), "id": one.instance, "removed": report.clean}
+                )
+                continue
+            output.lines(f"{one.instance}  {row}" for row in proof_lines(proof))
             output.line(
                 f"{one.instance}  removed, because the isolation is not proven: {summary(report)}"
             )
@@ -226,7 +241,10 @@ def run_remove(args: argparse.Namespace) -> int:
     with ctx.state.locked():
         plan = remove(ctx, selection, keep_fetched=not selection.everything, dry_run=True)
         if args.dry_run:
-            output.line(f"would remove {summary(plan)}")
+            if args.json:
+                output.document(report_document(plan))
+            else:
+                output.line(f"would remove {summary(plan)}")
             return OK
         if not args.yes:
             if not sys.stdin.isatty():
@@ -236,10 +254,27 @@ def run_remove(args: argparse.Namespace) -> int:
                 output.note("nothing removed")
                 return FAILED
         report = remove(ctx, selection, keep_fetched=not selection.everything)
-    return describe(report)
+    return describe(report, as_json=args.json)
 
 
-def describe(report: Report) -> int:
+def report_document(report: Report) -> dict[str, object]:
+    return {
+        "removed": {f"{kind}s": count for kind, count in report.counts.items()},
+        "freed_bytes": report.freed,
+        "kept": report.kept,
+        "left": report.left,
+        "gone": report.gone,
+        "alarms": report.alarms,
+        "clean": report.clean,
+        "dry_run": report.dry_run,
+        "not_looked_at": list(NOT_LOOKED_AT),
+    }
+
+
+def describe(report: Report, *, as_json: bool) -> int:
+    if as_json:
+        output.document(report_document(report))
+        return OK if report.clean else FAILED
     ended = "Nothing left." if report.clean else "Left: " + "; ".join(report.left or ["see above"])
     output.line(f"removed {summary(report)}. {ended}")
     output.lines(report.kept)

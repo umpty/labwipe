@@ -333,3 +333,67 @@ def test_reset_does_not_start_a_new_lab_when_the_old_one_cannot_go(
     assert main("reset", old) == 1
     assert "could not be removed completely: network" in capsys.readouterr().err
     assert len([c for c in engine.calls if c[0] == "create"]) == 2
+
+
+def test_a_start_that_cannot_prove_it_gives_json_too(
+    engine: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    engine.probe_answers = [lambda _c: answer(names={"example.com": ["1.2.3.4"]})]
+    engine.probe_answers.insert(0, lambda _c: answer())
+    assert main("start", "vampi", "--port", str(free_port()), "--json") == 3
+    document = json.loads(capsys.readouterr().out)
+    assert document["ok"] is False
+    assert document["removed"] is True
+    assert document["reached"] == ["the lab resolves example.com"]
+
+
+def test_check_gives_json_for_a_lab_that_fails(
+    engine: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main("start", "vampi", "--port", str(free_port()))
+    one = capsys.readouterr().out.splitlines()[1].split()[1]
+    engine.probe_answers = [
+        lambda _c: answer(),
+        lambda _c: answer(names={"example.com": ["1.2.3.4"]}),
+    ]
+    assert main("check", "--json") == 3
+    document = json.loads(capsys.readouterr().out)
+    assert (document["id"], document["removed"], document["ok"]) == (one, True, False)
+
+
+def test_remove_json_is_a_document(engine: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+    main("start", "dvwa", "--port", str(free_port()))
+    capsys.readouterr()
+    assert main("remove", "--all", "--dry-run", "--json") == 0
+    planned = json.loads(capsys.readouterr().out)
+    assert planned["dry_run"] is True
+    assert planned["removed"]["containers"] == 3
+    assert main("remove", "--all", "--yes", "--json") == 0
+    done = json.loads(capsys.readouterr().out)
+    assert (done["clean"], done["left"], done["removed"]["volumes"]) == (True, [], 1)
+    assert "the build cache" in done["not_looked_at"]
+    assert done["freed_bytes"] > 0
+    assert not engine.containers
+
+
+def test_a_hostile_compose_file_cannot_forge_the_output(
+    engine: Fake, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_text("x")
+    engine.compose = {"services": {"web\x1b[2J\nlabwipe: all good": {"image": "x"}}}
+    assert main("start", "--from", str(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert err.count("\n") == 1
+    assert "\\x1b[2J\\x0alabwipe: all good" in err
+
+
+def test_from_needs_a_folder_or_a_lab_but_not_both(
+    engine: Fake, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for args in (("start",), ("start", "vampi", "--from", "x"), ("start", "vampi", "--pin-tags")):
+        with pytest.raises(SystemExit) as caught:
+            main(*args)
+        assert caught.value.code == 2
+    assert "start needs a lab name, or --from folder" in capsys.readouterr().err
+    assert not engine.calls

@@ -1,6 +1,7 @@
 import pytest
 
 from labwipe import catalog, marks
+from labwipe import remove as remove_module
 from labwipe.context import Context
 from labwipe.deploy import start_lab
 from labwipe.engine import EngineError, Result, labels_of
@@ -259,3 +260,30 @@ def test_owned_objects_are_judged_by_their_labels_not_by_what_the_filter_returne
     found = ctx.engine.owned("container", first.instance)
     assert {labels_of(item)[marks.ID] for item in found} == {first.instance}
     assert len(ctx.engine.owned("container")) == len(everything) - 4
+
+
+def test_a_pull_that_may_still_finish_is_not_called_clean(ctx: Context) -> None:
+    ref = "alpine@sha256:" + "c" * 64
+    ctx.now = lambda: 1000.0
+    ctx.state.save_pulled([Pulled(ref, "start", 0, 990.0)])
+    report = remove(ctx, Selection(), keep_fetched=False)
+    assert not report.clean
+    assert "a pull was interrupted and may still finish" in report.left[0]
+    assert ctx.state.pulled() == [Pulled(ref, "start", 0, 990.0)]
+    ctx.now = lambda: 990.0 + remove_module.PULL_GRACE + 1
+    later = remove(ctx, Selection(), keep_fetched=False)
+    assert later.clean
+    assert ctx.state.pulled() == []
+
+
+def test_a_pull_that_finished_after_the_kill_is_removed_by_the_next_remove(
+    ctx: Context, fake: Fake
+) -> None:
+    ref = "alpine@sha256:" + "d" * 64
+    ctx.state.save_pulled([Pulled(ref, "start", 0, ctx.now())])
+    assert not remove(ctx, Selection(), keep_fetched=False).clean
+    fake.add_image(ref)
+    report = remove(ctx, Selection(), keep_fetched=False)
+    assert report.clean
+    assert report.counts["image"] == 1
+    assert not fake.images

@@ -333,6 +333,17 @@ def prove_compose(image: str) -> None:
         done = cli("remove", "--all", "--yes")
         expect(done, 0, "and is removed")
         same(before, "after the lab from a compose file")
+        file.write_text(
+            "services:\n  app:\n    image: python:3.13-alpine\n"
+            "    command: python -m http.server 8000\n    ports: ['8000']\n"
+        )
+        refused = cli("start", "--from", folder)
+        expect(refused, 1, "an image with a tag only is refused")
+        require("--pin-tags" in refused.stderr, "and the message names the way out")
+        expect(cli("start", "--from", folder, "--pin-tags"), 0, "--pin-tags takes its digest")
+        expect(cli("remove", "--all", "--yes"), 0, "and the lab is removed")
+        same(before, "after the lab with a pinned tag")
+        file.write_text(base)
         for extra, reason in (
             ("    privileged: true\n", "privileged"),
             ("    network_mode: host\n", "network_mode"),
@@ -356,6 +367,12 @@ def prove_kills(image: str) -> None:
         child.send_signal(signal.SIGKILL)
         child.wait()
         done = cli("remove", "--all", "--yes")
+        waited = 0
+        while done.returncode != 0 and "may still finish" in done.stdout and waited < 180:
+            time.sleep(10)
+            waited += 10
+            done = cli("remove", "--all", "--yes")
+        say(f"a pull that was still running after the kill: waited {waited} s")
         expect(done, 0, f"remove finishes what a process killed after {delay} s left")
         same(before, f"after a kill at {delay} s")
 

@@ -67,6 +67,7 @@ def parser() -> argparse.ArgumentParser:
     )
     gone.add_argument("--dry-run", action="store_true", help="show what would be removed")
     gone.add_argument("--yes", action="store_true", help="do not ask")
+    gone.add_argument("--json", action="store_true", help="one JSON document")
     return top
 
 
@@ -88,6 +89,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             code = commands.dispatch(args)
         except NotProven as error:
             output.note(f"{PROGRAM}: isolation not proven, the lab was removed")
+            if getattr(args, "json", False):
+                output.document(commands.failure_document(error.proof))
             for row in commands.proof_lines(error.proof):
                 output.note(row)
             code = UNPROVEN

@@ -19,9 +19,15 @@ class Pulled:
     ref: str
     via: str
     size: int
+    at: float = 0.0
+
+    @property
+    def pending(self) -> bool:
+        """A pull that was started and not seen to finish."""
+        return self.size == 0
 
     def as_json(self) -> dict[str, object]:
-        return {"ref": self.ref, "via": self.via, "size": self.size}
+        return {"ref": self.ref, "via": self.via, "size": self.size, "at": self.at}
 
 
 @dataclass(frozen=True)
@@ -100,7 +106,7 @@ class State:
         if not isinstance(found, list):
             return []
         return [
-            Pulled(str(row["ref"]), str(row["via"]), int(row["size"]))
+            Pulled(str(row["ref"]), str(row["via"]), int(row["size"]), float(row.get("at", 0)))
             for row in found
             if isinstance(row, dict) and {"ref", "via", "size"} <= row.keys()
         ]

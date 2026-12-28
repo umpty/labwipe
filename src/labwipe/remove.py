@@ -15,6 +15,8 @@ NOT_LOOKED_AT = (
     "layers of a pull that was interrupted",
 )
 REMOVE_WAIT = 90.0
+PULL_GRACE = 900.0
+SETTLE = 1.0
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,13 @@ def remove_images(ctx: Context, found: Found, report: Report) -> None:
     for image in found.images:
         present = inspect_image(ctx, image.ref)
         if present is None:
+            if image.pending and ctx.now() - image.at < PULL_GRACE:
+                name = image.ref.split("@")[0]
+                report.left.append(
+                    f"image {name}: a pull was interrupted and may still finish, "
+                    "run labwipe remove again in a few minutes"
+                )
+                continue
             pulled = [item for item in pulled if item.ref != image.ref]
             continue
         ident = text(present, "Id")
@@ -192,6 +201,7 @@ def remove(
         return report
     remove_objects(ctx, found, selection, report)
     remove_images(ctx, found, report)
+    ctx.sleep(SETTLE)
     verify_left(ctx, selection, report, keep_fetched=keep_fetched)
     compare_with_baseline(ctx, report)
     if report.clean:

@@ -16,4 +16,5 @@ class Context:
     read_host: Callable[[], HostView] = read_host
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    now: Callable[[], float] = time.time
     say: Callable[[str], None] = field(default=note)
