@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import subprocess
@@ -115,10 +116,11 @@ def test_start_prints_the_url_and_what_was_checked(
         out[0] == f"http://127.0.0.1:{port}   checked: not reachable from the network, no internet"
     )
     assert out[1].startswith("id ")
-    assert out[1].split()[1] in {c["Config"]["Labels"][ID] for c in engine.containers.values()}  # type: ignore[index]
+    assert out[1].split()[1] in {c["Config"]["Labels"][ID] for c in engine.containers.values()}
 
 
-def test_start_json(engine: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("engine")
+def test_start_json(capsys: pytest.CaptureFixture[str]) -> None:
     port = free_port()
     assert main("start", "vampi", "--port", str(port), "--json") == 0
     document = json.loads(capsys.readouterr().out)
@@ -136,7 +138,9 @@ def test_start_that_cannot_prove_it_exits_3_and_leaves_nothing(
     assert seen.out == ""
     assert "isolation not proven, the lab was removed" in seen.err
     assert "not proven: the probe from another network cannot connect at all" in seen.err
-    assert not engine.containers and not engine.networks and not engine.images
+    assert not engine.containers
+    assert not engine.networks
+    assert not engine.images
 
 
 def test_start_refuses_an_old_engine_and_creates_nothing(
@@ -150,12 +154,14 @@ def test_start_refuses_an_old_engine_and_creates_nothing(
     )
 
 
-def test_start_refuses_an_unknown_lab(engine: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("engine")
+def test_start_refuses_an_unknown_lab(capsys: pytest.CaptureFixture[str]) -> None:
     assert main("start", "nothing\x1b[2J") == 1
     assert "there is no lab named nothing\\x1b[2J" in capsys.readouterr().err
 
 
-def test_list_shows_running_labs(engine: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("engine")
+def test_list_shows_running_labs(capsys: pytest.CaptureFixture[str]) -> None:
     port = free_port()
     main("start", "vampi", "--port", str(port))
     capsys.readouterr()
@@ -185,7 +191,8 @@ def test_check_proves_again_and_removes_a_lab_that_fails(
     assert not engine.containers
 
 
-def test_check_without_a_lab_is_a_refusal(engine: Fake, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.usefixtures("engine")
+def test_check_without_a_lab_is_a_refusal(capsys: pytest.CaptureFixture[str]) -> None:
     assert main("check") == 1
     assert "no lab is running" in capsys.readouterr().err
     assert main("check", "deadbeef") == 1
@@ -217,7 +224,9 @@ def test_remove_all_prints_the_summary_and_that_nothing_is_left(
     )
     assert seen.out.splitlines()[0].endswith("Nothing left.")
     assert "not looked at: the build cache" in seen.err
-    assert not engine.containers and not engine.volumes and not engine.images
+    assert not engine.containers
+    assert not engine.volumes
+    assert not engine.images
 
 
 def test_remove_dry_run_changes_nothing(engine: Fake, capsys: pytest.CaptureFixture[str]) -> None:
@@ -244,7 +253,6 @@ def test_remove_without_a_terminal_needs_yes(
 def test_remove_asks_on_a_terminal(
     engine: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import io
 
     main("start", "vampi", "--port", str(free_port()))
     capsys.readouterr()
@@ -257,9 +265,7 @@ def test_remove_asks_on_a_terminal(
     assert not engine.containers
 
 
-def test_remove_works_on_an_old_engine_so_that_leftovers_can_go(
-    engine: Fake, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_remove_works_on_an_old_engine_so_that_leftovers_can_go(engine: Fake) -> None:
     main("start", "vampi", "--port", str(free_port()))
     engine.version = "27.3.1"
     assert main("remove", "--all", "--yes") == 0
@@ -295,9 +301,8 @@ def test_fetch_pulls_what_fits_and_skips_the_rest(
     assert not engine.images
 
 
-def test_signals_end_the_command_with_128_plus_the_number(
-    engine: Fake, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("engine")
+def test_signals_end_the_command_with_128_plus_the_number(monkeypatch: pytest.MonkeyPatch) -> None:
     def stopped(_args: object) -> int:
         raise cli.Stopped(15)
 

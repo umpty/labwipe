@@ -1,3 +1,4 @@
+import contextlib
 from pathlib import Path
 
 from labwipe.context import Context
@@ -45,13 +46,11 @@ def test_a_kill_at_every_step_of_start_is_cleaned_by_remove_all(tmp_path: Path) 
         foreign(fake)
         before = snapshot(fake)
         fake.kill_at = step
-        try:
+        with contextlib.suppress(Killed):
             start_lab(ctx, lab("dvwa"), free_port())
-        except Killed:
-            pass
         fake.restart_process()
         fake.shutdown()
-        fake, ctx2 = fake, Context(
+        ctx2 = Context(
             ctx.engine, ctx.facts, State(ctx.facts.engine_id, tmp_path / f"run{step}"),
             read_host=make_view, sleep=lambda _: None, say=lambda _: None,
         )  # fmt: skip
@@ -75,10 +74,8 @@ def test_a_kill_at_every_step_of_remove_is_finished_by_the_next_remove(tmp_path:
         before = snapshot(fake)
         start_lab(ctx, lab("dvwa"), free_port())
         fake.kill_at = len(fake.calls) + step
-        try:
+        with contextlib.suppress(Killed):
             remove(ctx, Selection(), keep_fetched=False)
-        except Killed:
-            pass
         fake.restart_process()
         report = remove(ctx, Selection(), keep_fetched=False)
         assert report.clean, (step, report.left)

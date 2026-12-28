@@ -1,5 +1,9 @@
+import ast
 import asyncio
+import contextlib
 import socket
+from functools import partial
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +23,7 @@ async def exchange(port: int, payload: bytes) -> bytes:
     writer.write_eof()
     data = await asyncio.wait_for(reader.read(), 5)
     writer.close()
+    await writer.wait_closed()
     return data
 
 
@@ -32,7 +37,6 @@ def test_forwards_both_ways_to_the_named_target() -> None:
         target = await asyncio.start_server(echo, "127.0.0.1", 0)
         target_port = target.sockets[0].getsockname()[1]
         gate = asyncio.Semaphore(4)
-        from functools import partial
 
         proxy = await asyncio.start_server(
             partial(forward_script.handle, gate, ("127.0.0.1", target_port)), "127.0.0.1", 0
@@ -45,6 +49,7 @@ def test_forwards_both_ways_to_the_named_target() -> None:
         result = (await exchange(proxy_port, b"hello"), await exchange(dead_port, b"hello"))
         for server in (target, proxy, dead):
             server.close()
+            await server.wait_closed()
         return result
 
     assert asyncio.run(scenario()) == (b"echo:hello", b"")
@@ -59,15 +64,17 @@ def test_parses_what_the_proxy_is_told() -> None:
         forward_script.parse("9000:app")
 
 
-def test_serve_listens_on_every_given_port(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_serve_listens_on_every_given_port() -> None:
     async def scenario() -> bool:
         port = closed_port()
         task = asyncio.create_task(forward_script.serve([(port, "127.0.0.1", closed_port())]))
         await asyncio.sleep(0.2)
-        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        _reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.close()
+        await writer.wait_closed()
         task.cancel()
-        del reader
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
         return True
 
     assert asyncio.run(scenario())
@@ -83,3 +90,10 @@ def test_main_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LABWIPE_FORWARD", "9000:app:80")
     forward_script.main()
     assert seen == [(9000, "app", 80)]
+
+
+@pytest.mark.parametrize("name", ["forward_script.py", "probe_script.py"])
+def test_the_scripts_for_the_helper_image_are_written_for_python_313(name: str) -> None:
+
+    source = (Path(forward_script.__file__).parent / name).read_text()
+    ast.parse(source, feature_version=(3, 13))

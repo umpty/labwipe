@@ -1,6 +1,4 @@
-import itertools
 import socket
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 from labwipe import marks
@@ -114,17 +112,15 @@ def make_networks(ctx: Context, instance: str, lab: str) -> tuple[str, str]:
     return inner, front
 
 
-def make_volume(ctx: Context, instance: str, lab: str, number: int) -> str:
-    name = f"labwipe-{instance}-v{number}"
+def make_volume(ctx: Context, instance: str, lab: str, owner: str, number: int) -> str:
+    name = f"labwipe-{instance}-{owner}-v{number}"
     ctx.engine.call(
         "volume", "create", *marks.label_args(marks.labels(instance, lab, "volume")), name
     )
     return name
 
 
-def service_args(
-    ctx: Context, instance: str, lab: Lab, service: Service, inner: str, numbers: Iterator[int]
-) -> list[str]:
+def service_args(ctx: Context, instance: str, lab: Lab, service: Service, inner: str) -> list[str]:
     declared = declared_volumes(ctx, service.image)
     paths = [*service.volumes, *(path for path in declared if path not in service.volumes)]
     args = [
@@ -132,7 +128,8 @@ def service_args(
         *marks.label_args(marks.labels(instance, lab.name, "lab")),
         "--network", inner, "--network-alias", service.name, "--dns", DNS,
         *limits(service.memory_mb, service.cpus, service.pids),
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--restart", "no", "--pull", "never",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--restart", "no", "--pull", "never",
     ]  # fmt: skip
     for cap in service.caps:
         args += ["--cap-add", cap]
@@ -142,8 +139,9 @@ def service_args(
         args += ["--user", service.user]
     if service.entrypoint:
         args += ["--entrypoint", service.entrypoint]
-    for path in paths:
-        args += ["--volume", f"{make_volume(ctx, instance, lab.name, next(numbers))}:{path}"]
+    for number, path in enumerate(paths):
+        volume = make_volume(ctx, instance, lab.name, service.name, number)
+        args += ["--volume", f"{volume}:{path}"]
     return [*args, service.image, *service.command]
 
 
@@ -207,9 +205,8 @@ def build(ctx: Context, lab: Lab, instance: str, ports: list[int]) -> tuple[Forw
         for i, item in enumerate(lab.publish)
     )
     names = make_networks(ctx, instance, lab.name)
-    numbers = itertools.count()
     for service in lab.services:
-        ctx.engine.call(*service_args(ctx, instance, lab, service, names[0], numbers))
+        ctx.engine.call(*service_args(ctx, instance, lab, service, names[0]))
     make_proxy(ctx, instance, lab, forwards, names)
     containers = [f"labwipe-{instance}-{service.name}" for service in lab.services]
     ctx.engine.call("start", *containers, f"labwipe-{instance}-proxy")

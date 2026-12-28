@@ -1,7 +1,7 @@
 import importlib.resources
 import json
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from labwipe import marks
@@ -29,6 +29,7 @@ PROBE_MEMORY = "128m"
 PROBE_CPUS = "0.5"
 PROBE_PIDS = "64"
 NOBODY = "65534:65534"
+TRIPLE = 3
 
 
 @dataclass(frozen=True)
@@ -77,11 +78,11 @@ class Answer:
 
 
 def triples(items: list[object]) -> tuple[tuple[str, str, int], ...]:
-    found = []
-    for item in items:
-        if isinstance(item, list) and len(item) == 3 and isinstance(item[2], int):  # noqa: PLR2004
-            found.append((str(item[0]), str(item[1]), item[2]))
-    return tuple(found)
+    return tuple(
+        (str(item[0]), str(item[1]), item[2])
+        for item in items
+        if isinstance(item, list) and len(item) == TRIPLE and isinstance(item[2], int)
+    )
 
 
 def parse_answer(raw: object) -> Answer | None:
@@ -232,13 +233,15 @@ def collect_addresses(engine: Engine, subject: Subject, names: tuple[str, str]) 
             lab.append(address_on(item, names[0]))
         if role_of(item) == "proxy" and address_on(item, names[1]):
             front.append(address_on(item, names[1]))
-    gateways = []
+    gateways: list[str] = []
     for network in engine.inspect("network", engine.ids("network")):
         if network.get("Driver") != "bridge" or network.get("Internal"):
             continue
-        for config in sequence(network, "IPAM", "Config"):
-            if text(config, "Gateway"):
-                gateways.append(text(config, "Gateway"))
+        gateways.extend(
+            text(config, "Gateway")
+            for config in sequence(network, "IPAM", "Config")
+            if text(config, "Gateway")
+        )
     return Addresses(tuple(lab), tuple(front), tuple(dict.fromkeys(gateways)))
 
 
@@ -259,6 +262,10 @@ def host_side(subject: Subject, view: HostView, found: Addresses, proof: Proof) 
                 proof.findings.append(f"this computer reaches {address}:{forward.port} directly")
 
 
+def group(label: str, hosts: Sequence[str], ports: Sequence[int]) -> dict[str, object]:
+    return {"label": label, "hosts": list(hosts), "ports": list(ports)}
+
+
 def outside_config(subject: Subject, view: HostView, found: Addresses) -> dict[str, object]:
     published = sorted({f.host_port for f in subject.forwards})
     listens = sorted({f.listen_port for f in subject.forwards})
@@ -266,10 +273,10 @@ def outside_config(subject: Subject, view: HostView, found: Addresses) -> dict[s
     return {
         "control": {"kind": "self"},
         "groups": [
-            {"label": "address of this computer", "hosts": [*view.addresses, HOST_NAME], "ports": published},
-            {"label": "gateway of a Docker network", "hosts": list(found.gateways), "ports": published},
-            {"label": "container of the lab", "hosts": list(found.lab), "ports": services},
-            {"label": "proxy of the lab", "hosts": list(found.proxy_front), "ports": listens},
+            group("address of this computer", [*view.addresses, HOST_NAME], published),
+            group("gateway of a Docker network", found.gateways, published),
+            group("container of the lab", found.lab, services),
+            group("proxy of the lab", found.proxy_front, listens),
         ],
     }  # fmt: skip
 
@@ -308,8 +315,8 @@ def inside_config(subject: Subject, view: HostView, found: Addresses) -> dict[st
     return {
         "control": {"kind": "tcp", "host": "proxy", "port": subject.forwards[0].listen_port},
         "groups": [
-            {"label": "this computer or its router", "hosts": [*own, HOST_NAME], "ports": inside_ports(subject)},
-            {"label": "the internet", "hosts": list(INTERNET), "ports": list(INTERNET_PORTS)},
+            group("this computer or its router", [*own, HOST_NAME], inside_ports(subject)),
+            group("the internet", INTERNET, INTERNET_PORTS),
         ],
         "udp": [{"label": "a name server", "address": a} for a in (*INTERNET[:3], *own)],
         "names": list(NAMES),

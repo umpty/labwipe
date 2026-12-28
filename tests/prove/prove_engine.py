@@ -13,6 +13,7 @@ import time
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 from labwipe import catalog, deploy, marks
 from labwipe.context import Context
@@ -20,10 +21,12 @@ from labwipe.deploy import NotProven, start_lab
 from labwipe.engine import Engine, EngineError, require_usable
 from labwipe.hosts import read_host
 from labwipe.images import ensure_image
+from labwipe.proof import GATEWAY_OPTION
 from labwipe.remove import Selection, remove
 from labwipe.state import State
 
 HERE = Path(__file__).parent
+ALL_ADDRESSES = "0.0.0.0"  # noqa: S104
 CLI = str(Path(sys.executable).with_name("labwipe"))
 KILL_AFTER = (0.3, 0.8, 1.5, 2.5, 4.0, 6.0, 9.0)
 PROBE = (
@@ -61,9 +64,11 @@ def world() -> dict[str, list[str]]:
 def same(before: dict[str, list[str]], why: str) -> None:
     after = world()
     if before != after:
-        for kind in before:
-            say(f"  {kind}: extra {sorted(set(after[kind]) - set(before[kind]))} "
-                f"missing {sorted(set(before[kind]) - set(after[kind]))}")
+        for kind, names in before.items():
+            say(
+                f"  {kind}: extra {sorted(set(after[kind]) - set(names))} "
+                f"missing {sorted(set(names) - set(after[kind]))}"
+            )
         raise SystemExit(f"FAILED the engine is not as before: {why}")
     say(f"ok: the engine is as before: {why}")
 
@@ -84,16 +89,15 @@ def build_image(name: str, script: str) -> str:
     with tempfile.TemporaryDirectory(prefix="labwipe-prove-") as folder:
         (Path(folder) / "app.py").write_text((HERE / script).read_text())
         (Path(folder) / "Dockerfile").write_text(
-            f'FROM {catalog.HELPER}\nCOPY app.py /app.py\nUSER 65534\nCMD ["python", "-I", "/app.py"]\n'
+            f"FROM {catalog.HELPER}\nCOPY app.py /app.py\nUSER 65534\n"
+            'CMD ["python", "-I", "/app.py"]\n'
         )
         sh("docker", "build", "--quiet", "--tag", name, folder)
     return sh("docker", "image", "inspect", "--format", "{{.Id}}", name).strip()
 
 
-def test_lab(name: str, image: str, env: dict[str, str] | None = None) -> catalog.Lab:
-    service = catalog.Service(
-        "app", image, 128, 0.5, env=tuple((env or {}).items()), pids=64
-    )
+def make_lab(name: str, image: str, env: dict[str, str] | None = None) -> catalog.Lab:
+    service = catalog.Service("app", image, 128, 0.5, env=tuple((env or {}).items()), pids=64)
     return catalog.Lab(name, "test", (service,), (catalog.Publish("app", 8000),), 18900)
 
 
@@ -119,15 +123,35 @@ def independent_probe(image: str, address: str, port: int) -> str:
 
 def experiment_isolated_publish(image: str) -> None:
     """Does a published port work on an internal isolated network? The idea file did not know."""
-    sh("docker", "network", "create", "--internal", "-o", f"{deploy.GATEWAY_OPTION}=isolated", "lwprove-iso")
+    sh(
+        "docker",
+        "network",
+        "create",
+        "--internal",
+        "-o",
+        f"{GATEWAY_OPTION}=isolated",
+        "lwprove-iso",
+    )
     try:
-        sh("docker", "run", "-d", "--name", "lwprove-iso", "--network", "lwprove-iso", "-p", "127.0.0.1:18990:8000", image)
+        sh(
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            "lwprove-iso",
+            "--network",
+            "lwprove-iso",
+            "-p",
+            "127.0.0.1:18990:8000",
+            image,
+        )
         time.sleep(3)
         try:
             works = answer_of(18990) == "ok"
         except OSError:
             works = False
-        say(f"EXPERIMENT publishing a port from an internal isolated network {'works' if works else 'does not work'}")
+        verdict = "works" if works else "does not work"
+        say(f"EXPERIMENT publishing a port from an internal isolated network {verdict}")
     finally:
         sh("docker", "rm", "-f", "lwprove-iso", check=False)
         sh("docker", "network", "rm", "lwprove-iso", check=False)
@@ -148,11 +172,12 @@ def prove_real_labs(image: str) -> None:
         view = read_host()
         for address in (*view.addresses, *view.routers):
             result = independent_probe(image, address, port)
-            if result != "open" and result != "closed":
+            if result not in {"open", "closed"}:
                 raise SystemExit("FAILED the independent probe gave no answer")
             if result == "open":
                 raise SystemExit(f"FAILED {lab.name}: another container reaches {address}:{port}")
-        say(f"ok: {lab.name} cannot be reached by another container on {len(view.addresses)} addresses")
+        count = len(view.addresses)
+        say(f"ok: {lab.name} cannot be reached by another container on {count} addresses")
         expect(cli("check", "--full"), 0, f"{lab.name} is proven again")
         done = cli("remove", "--all", "--yes")
         expect(done, 0, f"{lab.name} is removed")
@@ -168,9 +193,11 @@ def prove_escape(ok_image: str, escape_image: str) -> None:
     targets = [["1.1.1.1", 443], ["9.9.9.9", 53]]
     for address in (*view.addresses, *view.routers):
         targets += [[address, port] for port in (22, 53, 80, 443, 2375, 8080)]
-    gateway = sh("docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}").strip()
+    gateway = sh(
+        "docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"
+    ).strip()
     targets += [[gateway, port] for port in (22, 80, 443, 2375, 8080)]
-    lab = test_lab("escape", escape_image, {"ESCAPE_TARGETS": json.dumps(targets)})
+    lab = make_lab("escape", escape_image, {"ESCAPE_TARGETS": json.dumps(targets)})
     started = start_lab(ctx, lab, 18900, full=True)
     port = started.forwards[0].host_port
     deadline = time.monotonic() + 40
@@ -180,12 +207,13 @@ def prove_escape(ok_image: str, escape_image: str) -> None:
         seen = json.loads(answer_of(port))
     if seen["rounds"] < 3 or seen["reached"]:
         raise SystemExit(f"FAILED an application that tries to get out: {seen}")
-    say(f"ok: an application that tried {seen['rounds']} rounds on {len(targets)} targets reached nothing")
+    rounds = seen["rounds"]
+    say(f"ok: an application that tried {rounds} rounds on {len(targets)} targets reached nothing")
     report = remove(ctx, Selection(), keep_fetched=False)
     if not report.clean:
         raise SystemExit(f"FAILED left: {report.left}")
     same(before, "after the escaping application")
-    start_lab(ctx, test_lab("okapp", ok_image), 18901).instance  # noqa: B018
+    start_lab(ctx, make_lab("okapp", ok_image), 18901).instance  # noqa: B018
     remove(ctx, Selection(), keep_fetched=False)
     same(before, "after the ordinary application")
 
@@ -194,34 +222,47 @@ def prove_negative_controls(image: str) -> None:
     """The proof has to notice a lab that leaks: each safety is taken away on purpose."""
     ctx = context()
     before = world()
-    lab = test_lab("okapp", image)
-    real_networks, real_publish = deploy.make_networks, deploy.publish_args
+    lab = make_lab("okapp", image)
 
     def leaky_networks(inner_ctx: Context, instance: str, name: str) -> tuple[str, str]:
         inner, front = f"labwipe-{instance}-lab", f"labwipe-{instance}-front"
         inner_ctx.engine.call(
-            "network", "create", *marks.label_args(marks.labels(instance, name, "lab-network")), inner
+            "network",
+            "create",
+            *marks.label_args(marks.labels(instance, name, "lab-network")),
+            inner,
         )
         inner_ctx.engine.call(
-            "network", "create", *marks.label_args(marks.labels(instance, name, "front-network")), front
+            "network",
+            "create",
+            *marks.label_args(marks.labels(instance, name, "front-network")),
+            front,
         )
         return inner, front
 
     def open_publish(host_port: int, listen_port: int) -> list[str]:
-        return ["--publish", f"0.0.0.0:{host_port}:{listen_port}/tcp"]
+        return ["--publish", f"{ALL_ADDRESSES}:{host_port}:{listen_port}/tcp"]
 
-    try:
-        deploy.make_networks = leaky_networks
+    with mock.patch.object(deploy, "make_networks", leaky_networks):
         caught = expect_not_proven(ctx, lab)
-        require(any("the lab reaches" in row or "answers a DNS" in row for row in caught), "a lab network with a way out is seen by the probe from inside")
-        require(any("not internal and isolated" in row for row in caught), "and by the check of the configuration")
-        deploy.make_networks = real_networks
-        deploy.publish_args = open_publish
+    require(
+        any("the lab reaches" in row or "answers a DNS" in row for row in caught),
+        "a lab network with a way out is seen by the probe from inside",
+    )
+    require(
+        any("not internal and isolated" in row for row in caught),
+        "and by the check of the configuration",
+    )
+    with mock.patch.object(deploy, "publish_args", open_publish):
         caught = expect_not_proven(ctx, lab)
-        require(any("another container reaches port" in row for row in caught), "a port open to all addresses is seen by another container")
-        require(any("this computer reaches port" in row for row in caught), "and by this computer on its own address")
-    finally:
-        deploy.make_networks, deploy.publish_args = real_networks, real_publish
+    require(
+        any("another container reaches port" in row for row in caught),
+        "a port open to all addresses is seen by another container",
+    )
+    require(
+        any("this computer reaches port" in row for row in caught),
+        "and by this computer on its own address",
+    )
     same(before, "after the labs that leaked")
 
 
@@ -244,8 +285,10 @@ def require(condition: bool, why: str) -> None:
 def prove_tampering(image: str) -> None:
     ctx = context()
     before = world()
-    start_lab(ctx, test_lab("okapp", image), 18903)
-    container = sh("docker", "ps", "-q", "--no-trunc", "--filter", f"label={marks.ROLE}=lab").split()[0]
+    start_lab(ctx, make_lab("okapp", image), 18903)
+    container = sh(
+        "docker", "ps", "-q", "--no-trunc", "--filter", f"label={marks.ROLE}=lab"
+    ).split()[0]
     sh("docker", "network", "connect", "bridge", container)
     expect(cli("check"), 3, "a lab that was given a second network is stopped by check")
     same(before, "after check removed the tampered lab")
@@ -278,7 +321,7 @@ def prove_digests(image: str) -> None:
 
 
 def make_foreign(image: str) -> list[Callable[[], bool]]:
-    """Objects of somebody else, named and labelled like labwipe's, which must survive everything."""
+    """Objects of somebody else, named and labelled like labwipe's, that must survive."""
     sh("docker", "create", "--name", "labwipe-deadbeef-app", image)
     sh("docker", "create", "--name", "labwipe-cafe0001-proxy", "--label", f"{marks.MARK}=1", image)
     sh("docker", "volume", "create", "labwipe-deadbeef-v0")
@@ -293,7 +336,7 @@ def make_foreign(image: str) -> list[Callable[[], bool]]:
 
 def start_child(image: str) -> None:
     ctx = context()
-    start_lab(ctx, test_lab("okapp", image), 18904)
+    start_lab(ctx, make_lab("okapp", image), 18904)
 
 
 def main() -> None:
@@ -315,7 +358,10 @@ def main() -> None:
         prove_kills(ok_image)
         prove_digests(ok_image)
         same(before, "after everything")
-        require(all(check() for check in alive), "what was not made by labwipe is still there, with the names and labels of labwipe")
+        require(
+            all(check() for check in alive),
+            "what was not made by labwipe is still there, with the names and labels of labwipe",
+        )
     finally:
         sh("docker", "rm", "-f", "labwipe-deadbeef-app", "labwipe-cafe0001-proxy", check=False)
         sh("docker", "volume", "rm", "labwipe-deadbeef-v0", check=False)

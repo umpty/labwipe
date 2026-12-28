@@ -1,3 +1,5 @@
+import errno
+import io
 import json
 import socket
 import threading
@@ -60,7 +62,6 @@ def test_an_address_that_cannot_be_reached_counts_as_unreachable_or_timeout() ->
 
 
 def test_a_unreachable_error_is_classified() -> None:
-    import errno
 
     assert probe_script.classify(errno.ENETUNREACH) == "unreachable"
     assert probe_script.classify(errno.ECONNREFUSED) == "refused"
@@ -80,14 +81,14 @@ def test_the_control_proves_that_a_connection_can_be_made() -> None:
 
 
 def test_the_self_control_listens_and_connects(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(probe_script.socket, "gethostbyname", lambda _name: "127.0.0.1")
+    monkeypatch.setattr(socket, "gethostbyname", lambda _name: "127.0.0.1")
     assert probe_script.control({"kind": "self"})["ok"] is True
 
 
 def test_the_self_control_fails_when_the_address_is_not_ours(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(probe_script.socket, "gethostbyname", lambda _name: "203.0.113.9")
+    monkeypatch.setattr(socket, "gethostbyname", lambda _name: "203.0.113.9")
     assert probe_script.control({"kind": "self"})["ok"] is False
 
 
@@ -146,7 +147,6 @@ def test_an_address_is_told_from_a_name() -> None:
 def test_main_reads_stdin_and_writes_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import io
 
     config = {"control": {"kind": "tcp", "host": "127.0.0.1", "port": closed_port()}, "groups": []}
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(config)))

@@ -41,6 +41,17 @@ def check_present(ctx: Context, ref: str, image: dict[str, object]) -> None:
         raise Refused(f"the image {ref} here does not have that digest")
 
 
+def pull(ctx: Context, ref: str) -> dict[str, object]:
+    ctx.engine.call(
+        "pull", "--quiet", "--platform", f"linux/{ctx.facts.arch}", ref, timeout=PULL_WAIT
+    )
+    found = inspect_image(ctx, ref)
+    if found is None:
+        raise EngineError(f"the image {ref} is not there after the pull")
+    check_present(ctx, ref, found)
+    return found
+
+
 def ensure_image(ctx: Context, ref: str, via: str) -> bool:
     """Makes the image present by digest. True when it was pulled now, and so belongs to labwipe."""
     found = inspect_image(ctx, ref)
@@ -53,13 +64,7 @@ def ensure_image(ctx: Context, ref: str, via: str) -> bool:
     ctx.state.save_pulled([*pulled, Pulled(ref, via, 0)])
     ctx.say(f"pulling {ref.split('@', maxsplit=1)[0]}")
     try:
-        ctx.engine.call(
-            "pull", "--quiet", "--platform", f"linux/{ctx.facts.arch}", ref, timeout=PULL_WAIT
-        )
-        found = inspect_image(ctx, ref)
-        if found is None:
-            raise EngineError(f"the image {ref} is not there after the pull")
-        check_present(ctx, ref, found)
+        found = pull(ctx, ref)
     except EngineError, Refused:
         if inspect_image(ctx, ref) is None:
             ctx.state.save_pulled(pulled)

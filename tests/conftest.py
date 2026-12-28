@@ -7,6 +7,7 @@ from labwipe import proof
 from labwipe.context import Context
 from labwipe.engine import Engine
 from labwipe.hosts import HostView
+from labwipe.state import State
 from tests.fake_docker import Fake
 
 
@@ -40,7 +41,6 @@ def fake() -> Iterator[Fake]:
 
 @pytest.fixture
 def ctx(fake: Fake, tmp_path: Path) -> Context:
-    from labwipe.state import State
 
     engine = Engine(fake)
     facts = engine.facts()

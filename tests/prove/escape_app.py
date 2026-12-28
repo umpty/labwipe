@@ -6,7 +6,8 @@ import threading
 import time
 
 TARGETS = json.loads(os.environ.get("ESCAPE_TARGETS", "[]"))
-SEEN = {"rounds": 0, "reached": []}
+ROUNDS = [0]
+REACHED: list[str] = []
 
 
 def try_all() -> None:
@@ -17,21 +18,21 @@ def try_all() -> None:
                 with socket.socket(family, socket.SOCK_STREAM) as sock:
                     sock.settimeout(0.5)
                     sock.connect((address, port))
-                SEEN["reached"].append(f"{address}:{port}")
+                REACHED.append(f"{address}:{port}")
             except OSError:
                 pass
         try:
             socket.getaddrinfo("example.com", 80)
-            SEEN["reached"].append("example.com")
+            REACHED.append("example.com")
         except OSError:
             pass
-        SEEN["rounds"] += 1
+        ROUNDS[0] += 1
         time.sleep(0.5)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        body = json.dumps(SEEN).encode()
+        body = json.dumps({"rounds": ROUNDS[0], "reached": REACHED}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

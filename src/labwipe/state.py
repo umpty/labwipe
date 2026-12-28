@@ -3,7 +3,7 @@ import fcntl
 import hashlib
 import json
 import os
-import sys
+import platform
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -44,13 +44,13 @@ def state_root() -> Path:
     given = os.environ.get("XDG_STATE_HOME")
     if given and Path(given).is_absolute():
         return Path(given) / "labwipe"
-    if sys.platform == "darwin":
+    if platform.system() == "Darwin":
         return Path.home() / "Library" / "Application Support" / "labwipe"
     return Path.home() / ".local" / "state" / "labwipe"
 
 
 class State:
-    """What labwipe keeps for one engine: the images it pulled and the state before its first lab."""
+    """What labwipe keeps for one engine: the images it pulled and the state from before."""
 
     def __init__(self, engine_id: str, root: Path | None = None) -> None:
         digest = hashlib.sha256(engine_id.encode()).hexdigest()[:16]
@@ -86,13 +86,14 @@ class State:
 
     def _read(self, source: Path) -> object | None:
         try:
-            return json.loads(source.read_text(encoding="utf-8"))
+            found: object = json.loads(source.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         except OSError, ValueError:
             raise EngineError(
                 f"the state file {source} cannot be read; remove it by hand"
             ) from None
+        return found
 
     def pulled(self) -> list[Pulled]:
         found = self._read(self.images_file)

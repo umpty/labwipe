@@ -121,20 +121,20 @@ def read_host(run: Command = command, platform: str = sys.platform) -> HostView:
     routers: list[str] = []
     unread: list[str] = []
     if platform == "darwin":
-        text = run(["ifconfig", "-a"])
-        addresses += from_ifconfig(text) if text is not None else []
-        for flag in (["-inet"], ["-inet6"]):
-            route = run(["route", "-n", "get", *flag, "default"])
+        shown = run(["ifconfig", "-a"])
+        addresses += from_ifconfig(shown) if shown is not None else []
+        for family in ("-inet", "-inet6"):
+            route = run(["route", "-n", "get", family, "default"])
             routers += router_from_route(route) if route is not None else []
-        if text is None:
+        if shown is None:
             unread.append("the addresses of this computer (ifconfig)")
     else:
-        text = run(["ip", "-j", "addr", "show"])
-        addresses += from_ip_json(text) if text is not None else []
+        shown = run(["ip", "-j", "addr", "show"])
+        addresses += from_ip_json(shown) if shown is not None else []
         for flag in ("-4", "-6"):
             route = run(["ip", "-j", flag, "route", "show", "default"])
             routers += routers_from_ip_json(route) if route is not None else []
-        if text is None:
+        if shown is None:
             unread.append("the addresses of this computer (ip addr)")
     addresses += outbound()
     return HostView(unique(addresses), unique(routers), tuple(unread))

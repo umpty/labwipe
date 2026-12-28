@@ -76,16 +76,15 @@ def scan(
             code = sock.connect_ex((target[1], target[2]))
             if code in (0, errno.EINPROGRESS, errno.EALREADY, errno.EWOULDBLOCK):
                 waiting[sock] = (target, now)
-                selector.register(sock, selectors.EVENT_WRITE)
+                selector.register(sock, selectors.EVENT_WRITE, data=sock)
             else:
                 sock.close()
                 record(target, classify(code))
         if not waiting and (exhausted or now >= stop_at):
             break
         for key, _ in selector.select(timeout=0.05):
-            sock = key.fileobj
-            assert isinstance(sock, socket.socket)  # noqa: S101
-            finish(sock, classify(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)))
+            ready: socket.socket = key.data
+            finish(ready, classify(ready.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)))
         now = time.monotonic()
         for sock, (_, started) in list(waiting.items()):
             if now - started > timeout:

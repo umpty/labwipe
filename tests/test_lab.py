@@ -1,20 +1,34 @@
 import json
 import socket
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from labwipe import catalog, marks
 from labwipe.context import Context
 from labwipe.deploy import NotProven, start_lab
-from labwipe.engine import labels_of
+from labwipe.engine import EngineError, Refused, labels_of
+from labwipe.hosts import HostView
 from labwipe.remove import Selection, remove
 from tests.fake_docker import Fake, answer
+
+ALL_ADDRESSES = "0.0.0.0"  # noqa: S104
 
 
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def recording(seen: list[dict[str, Any]]) -> Callable[[dict[str, Any]], str]:
+    def probe(config: dict[str, Any]) -> str:
+        seen.append(config)
+        return answer()
+
+    return probe
 
 
 def lab(name: str) -> catalog.Lab:
@@ -36,10 +50,10 @@ def test_starts_a_lab_on_loopback_only(ctx: Context, fake: Fake) -> None:
     port = free_port()
     started = start_lab(ctx, lab("vampi"), port)
     assert started.forwards[0].host_port == port
-    proxy = next(c for c in fake.containers.values() if c["Name"].endswith("-proxy"))  # type: ignore[attr-defined]
+    proxy = next(c for c in fake.containers.values() if c["Name"].endswith("-proxy"))
     assert proxy["HostConfig"]["PortBindings"] == {
         "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(port)}]
-    }  # type: ignore[index]
+    }
     published = [c for c in fake.calls if "--publish" in c]
     assert len(published) == 1
     assert published[0][published[0].index("--publish") + 1] == f"127.0.0.1:{port}:9000/tcp"
@@ -73,8 +87,9 @@ def test_lab_containers_are_limited_and_hardened(ctx: Context, fake: Fake) -> No
         joined = " ".join(call)
         assert "--cap-drop ALL" in joined
         assert "--security-opt no-new-privileges" in joined
-        assert "--memory" in call and "--cpus" in call and "--pids-limit" in call
-        assert "--privileged" not in call and "--volume /" not in joined
+        assert {"--memory", "--cpus", "--pids-limit"} <= set(call)
+        assert "--privileged" not in call
+        assert "--volume /" not in joined
         assert "docker.sock" not in joined
 
 
@@ -85,7 +100,7 @@ def test_total_limits_stay_inside_two_gigabytes_and_three_processors() -> None:
 
 def test_the_volume_of_an_image_is_ours_not_anonymous(ctx: Context, fake: Fake) -> None:
     start_lab(ctx, lab("dvwa"), free_port())
-    mounts = [m for c in fake.containers.values() for m in c["Mounts"]]  # type: ignore[attr-defined]
+    mounts = [m for c in fake.containers.values() for m in c["Mounts"]]
     assert [m["Name"] for m in mounts] == [next(iter(fake.volumes))]
 
 
@@ -109,7 +124,6 @@ def test_an_image_that_was_there_before_stays(ctx: Context, fake: Fake) -> None:
 def test_a_lab_is_refused_when_the_image_does_not_fit_this_machine(
     ctx: Context, fake: Fake
 ) -> None:
-    from labwipe.engine import Refused
 
     with pytest.raises(Refused, match="only built for amd64"):
         start_lab(ctx, lab("dvga"), free_port())
@@ -117,9 +131,6 @@ def test_a_lab_is_refused_when_the_image_does_not_fit_this_machine(
 
 
 def test_an_unpinned_image_is_refused() -> None:
-    from dataclasses import replace
-
-    from labwipe.engine import Refused
 
     base = lab("vampi")
     bad = replace(base, services=(replace(base.services[0], image="erev0s/vampi:latest"),))
@@ -128,7 +139,6 @@ def test_an_unpinned_image_is_refused() -> None:
 
 
 def test_a_failed_pull_leaves_nothing_and_no_record(ctx: Context, fake: Fake) -> None:
-    from labwipe.engine import EngineError
 
     fake.pull_fails = True
     with pytest.raises(EngineError, match="pull"):
@@ -232,14 +242,13 @@ def test_a_probe_that_proves_nothing_does_not_pass(
 
 
 def test_a_probe_that_gives_garbage_does_not_pass(ctx: Context, fake: Fake) -> None:
-    fake.probe_answers = [lambda _c: "not json"]  # type: ignore[list-item]
+    fake.probe_answers = [lambda _c: "not json"]
     with pytest.raises(NotProven) as caught:
         start_lab(ctx, lab("vampi"), free_port())
     assert "gave no usable answer" in caught.value.proof.unproven[0]
 
 
 def test_an_unreadable_host_does_not_pass(ctx: Context, fake: Fake) -> None:
-    from labwipe.hosts import HostView
 
     ctx.read_host = lambda: HostView((), (), ("the addresses of this computer (ip addr)",))
     with pytest.raises(NotProven) as caught:
@@ -265,9 +274,9 @@ def test_a_port_published_on_every_address_stops_the_lab(ctx: Context, fake: Fak
 
     def start(args: list[str]) -> object:
         for item in fake.containers.values():
-            for targets in item["HostConfig"]["PortBindings"].values():  # type: ignore[index]
+            for targets in item["HostConfig"]["PortBindings"].values():
                 for target in targets:
-                    target["HostIp"] = "0.0.0.0"
+                    target["HostIp"] = ALL_ADDRESSES
         return original(args)
 
     fake.do_start = start  # type: ignore[method-assign, assignment]
@@ -286,28 +295,25 @@ def test_the_outside_probe_runs_on_another_network_and_inside_on_the_lab(
 
 
 def test_the_probe_sends_what_it_must_try(ctx: Context, fake: Fake) -> None:
-    seen: list[dict[str, object]] = []
-    fake.probe_answers = [
-        lambda c: (seen.append(c), answer())[1],
-        lambda c: (seen.append(c), answer())[1],
-    ]  # type: ignore[list-item]
+    seen: list[dict[str, Any]] = []
+    fake.probe_answers = [recording(seen), recording(seen)]
     start_lab(ctx, lab("vampi"), free_port())
     outside, inside_config = seen
-    groups = {g["label"]: g for g in outside["groups"]}  # type: ignore[attr-defined]
+    groups = {g["label"]: g for g in outside["groups"]}
     assert "127.0.0.2" in groups["address of this computer"]["hosts"]
     assert groups["address of this computer"]["ports"][0] >= 1024
-    inner = {g["label"]: g for g in inside_config["groups"]}  # type: ignore[attr-defined]
+    inner = {g["label"]: g for g in inside_config["groups"]}
     assert "127.0.0.3" in inner["this computer or its router"]["hosts"]
     assert {"1.1.1.1", "2606:4700:4700::1111"} <= set(inner["the internet"]["hosts"])
-    assert inside_config["control"]["kind"] == "tcp"  # type: ignore[index]
+    assert inside_config["control"]["kind"] == "tcp"
     assert json.dumps(inside_config)
 
 
 def test_a_full_check_tries_every_port(ctx: Context, fake: Fake) -> None:
-    seen: list[dict[str, object]] = []
-    fake.probe_answers = [lambda c: answer(), lambda c: (seen.append(c), answer())[1]]  # type: ignore[list-item]
+    seen: list[dict[str, Any]] = []
+    fake.probe_answers = [lambda _c: answer(), recording(seen)]
     start_lab(ctx, lab("vampi"), free_port(), full=True)
-    ports = seen[0]["groups"][0]["ports"]  # type: ignore[index]
+    ports = seen[0]["groups"][0]["ports"]
     assert len(ports) == 65535
 
 
@@ -325,7 +331,6 @@ def test_an_interrupted_start_removes_what_it_made(ctx: Context, fake: Fake) -> 
 
 
 def test_a_lab_that_stops_is_reported_with_its_log(ctx: Context, fake: Fake) -> None:
-    from labwipe.engine import EngineError
 
     original = fake.do_start
 

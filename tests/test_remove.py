@@ -4,8 +4,9 @@ from labwipe import catalog, marks
 from labwipe.context import Context
 from labwipe.deploy import start_lab
 from labwipe.engine import EngineError
-from labwipe.remove import Selection, remove, remove_objects
-from labwipe.state import Pulled
+from labwipe.images import ensure_image
+from labwipe.remove import Found, Report, Selection, gather, remove, remove_instance, remove_objects
+from labwipe.state import Baseline, Pulled
 from tests.fake_docker import Fake
 from tests.test_lab import free_port, lab, leftovers
 
@@ -79,7 +80,7 @@ def test_one_lab_goes_and_the_other_stays(ctx: Context, fake: Fake) -> None:
     assert report.clean
     assert {labels["Config"]["Labels"][marks.ID] for labels in fake.containers.values()} == {
         second.instance
-    }  # type: ignore[index]
+    }
     assert len(fake.images) == 2
 
 
@@ -101,15 +102,11 @@ def test_remove_by_lab_name_leaves_other_labs(ctx: Context, fake: Fake) -> None:
     start_lab(ctx, lab("vampi"), free_port())
     other = start_lab(ctx, lab("juice-shop"), free_port())
     remove(ctx, Selection(lab="vampi"), keep_fetched=True)
-    assert {c["Config"]["Labels"][marks.LAB] for c in fake.containers.values()} == {"juice-shop"}  # type: ignore[index]
+    assert {c["Config"]["Labels"][marks.LAB] for c in fake.containers.values()} == {"juice-shop"}
     assert other.lab == "juice-shop"
 
 
 def test_fetched_images_survive_one_lab_and_go_with_all(ctx: Context, fake: Fake) -> None:
-    fake.pull_fails = False
-    for service in lab("vampi").services:
-        pass
-    from labwipe.images import ensure_image
 
     for ref in (catalog.HELPER, lab("vampi").services[0].image):
         assert ensure_image(ctx, ref, "fetch")
@@ -127,7 +124,8 @@ def test_an_image_used_by_a_container_of_somebody_else_is_kept(ctx: Context, fak
     ident = fake.make_id()
     fake.containers[ident] = {
         "Id": ident, "Name": "/theirs", "Image": helper_id, "Config": {"Labels": {}},
-        "HostConfig": {}, "State": {"Running": True}, "NetworkSettings": {"Networks": {}}, "Mounts": [],
+        "HostConfig": {}, "State": {"Running": True},
+        "NetworkSettings": {"Networks": {}}, "Mounts": [],
     }  # fmt: skip
     report = remove(ctx, Selection(instance=started.instance), keep_fetched=True)
     assert catalog.HELPER in fake.images
@@ -136,12 +134,11 @@ def test_an_image_used_by_a_container_of_somebody_else_is_kept(ctx: Context, fak
 
 
 def test_an_object_that_lost_its_labels_is_not_removed(ctx: Context, fake: Fake) -> None:
-    from labwipe.remove import Found, Report, gather
 
     start_lab(ctx, lab("vampi"), free_port())
     found = gather(ctx, Selection(), keep_fetched=True)
     victim = found.objects["container"][0]
-    fake.containers[str(victim["Id"])]["Config"]["Labels"] = {}  # type: ignore[index]
+    fake.containers[str(victim["Id"])]["Config"]["Labels"] = {}
     report = Report()
     remove_objects(
         ctx, Found({"container": [victim], "network": [], "volume": []}, []), Selection(), report
@@ -187,7 +184,6 @@ def test_a_baseline_that_holds_our_own_object_raises_an_alarm(ctx: Context, fake
     started = start_lab(ctx, lab("vampi"), free_port())
     baseline = ctx.state.baseline()
     assert baseline is not None
-    from labwipe.state import Baseline
 
     ctx.state.save_baseline(
         Baseline(
@@ -214,7 +210,7 @@ def test_the_baseline_is_made_once_when_nothing_of_ours_exists(ctx: Context, fak
     )
 
 
-def test_the_state_is_gone_after_the_last_lab(ctx: Context, fake: Fake) -> None:
+def test_the_state_is_gone_after_the_last_lab(ctx: Context) -> None:
     start_lab(ctx, lab("vampi"), free_port())
     assert ctx.state.baseline_file.exists()
     remove(ctx, Selection(), keep_fetched=False)
@@ -222,7 +218,7 @@ def test_the_state_is_gone_after_the_last_lab(ctx: Context, fake: Fake) -> None:
     assert not ctx.state.images_file.exists()
 
 
-def test_a_gone_image_is_dropped_from_the_record(ctx: Context, fake: Fake) -> None:
+def test_a_gone_image_is_dropped_from_the_record(ctx: Context) -> None:
     ctx.state.save_pulled([Pulled("alpine@sha256:" + "b" * 64, "start", 1)])
     report = remove(ctx, Selection(), keep_fetched=False)
     assert report.clean
@@ -230,12 +226,11 @@ def test_a_gone_image_is_dropped_from_the_record(ctx: Context, fake: Fake) -> No
 
 
 def test_a_failing_engine_during_cleanup_says_what_to_do(ctx: Context, fake: Fake) -> None:
-    from labwipe.remove import remove_instance
 
     fake.kill_at = None
     original = fake.do_container_ls
 
-    def broken(args: list[str]) -> object:
+    def broken(_args: list[str]) -> object:
         raise EngineError("docker went away")
 
     fake.do_container_ls = broken  # type: ignore[method-assign, assignment]

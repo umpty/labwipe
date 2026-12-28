@@ -158,9 +158,8 @@ def run_fetch(args: argparse.Namespace) -> int:
             if args.all:
                 output.note(f"skipping {lab.name}: only for {' '.join(lab.arches)}")
                 continue
-            raise Refused(
-                f"{lab.name} is only built for {' '.join(lab.arches)}, this engine is {ctx.facts.arch}"
-            )
+            only = " ".join(lab.arches)
+            raise Refused(f"{lab.name} is only built for {only}, this engine is {ctx.facts.arch}")
         catalog.validate(lab)
         wanted.append(lab)
     with ctx.state.locked():
@@ -215,9 +214,8 @@ def run_check(args: argparse.Namespace) -> int:
                 if args.json:
                     output.document(started_document(one, proof))
                 else:
-                    output.line(
-                        f"{one.instance}  {one.lab}  checked: {CHECKED}  ({plural(proof.tried, 'try')})"
-                    )
+                    tries = plural(proof.tried, "try")
+                    output.line(f"{one.instance}  {one.lab}  checked: {CHECKED}  ({tries})")
                 continue
             code = UNPROVEN
             output.lines(f"{one.instance}  {row}" for row in proof_lines(proof))

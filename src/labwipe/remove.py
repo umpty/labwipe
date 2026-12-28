@@ -61,7 +61,7 @@ class Report:
         return not self.left and not self.alarms
 
 
-def eligible_images(ctx: Context, selection: Selection, *, keep_fetched: bool) -> list[Pulled]:
+def eligible_images(ctx: Context, *, keep_fetched: bool) -> list[Pulled]:
     """Images that labwipe pulled and may remove for this selection."""
     wanted = ("start",) if keep_fetched else ("start", "fetch")
     return [image for image in ctx.state.pulled() if image.via in wanted]
@@ -75,7 +75,7 @@ def gather(ctx: Context, selection: Selection, *, keep_fetched: bool) -> Found:
             for item in ctx.engine.owned(kind, selection.instance)
             if selection.matches(labels_of(item))
         ]
-    images = eligible_images(ctx, selection, keep_fetched=keep_fetched)
+    images = eligible_images(ctx, keep_fetched=keep_fetched)
     return Found(objects, images)
 
 
@@ -168,7 +168,7 @@ def verify_left(ctx: Context, selection: Selection, report: Report, *, keep_fetc
             if selection.matches(labels_of(item)):
                 report.left.append(f"{kind} {name_of(item) or object_id(kind, item)[:19]}")
     kept = " ".join(report.kept)
-    for image in eligible_images(ctx, selection, keep_fetched=keep_fetched):
+    for image in eligible_images(ctx, keep_fetched=keep_fetched):
         if inspect_image(ctx, image.ref) is not None and image.ref.split("@")[0] not in kept:
             report.left.append(f"image {image.ref.split('@')[0]}")
 

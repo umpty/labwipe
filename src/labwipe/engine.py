@@ -178,8 +178,9 @@ def require_usable(engine: Engine) -> Facts:
         raise Refused(f"only Linux containers are supported, this engine runs {facts.os or '?'}")
     if not facts.version or facts.version < MINIMUM_ENGINE:
         raise Refused(
-            f"Docker Engine {facts.version_text or '?'} is too old: before 28.0 computers on the "
-            "same network segment can reach ports published to 127.0.0.1. Update Docker to 28 or newer"
+            f"Docker Engine {facts.version_text or '?'} is too old: before 28.0 computers on "
+            "the same network segment can reach ports published to 127.0.0.1. "
+            "Update Docker to 28 or newer"
         )
     if not facts.arch or not facts.engine_id:
         raise Refused("the architecture or the id of the engine could not be read")

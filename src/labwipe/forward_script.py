@@ -30,7 +30,7 @@ async def handle(
     async with gate:
         try:
             upstream, back = await asyncio.wait_for(asyncio.open_connection(*target), CONNECT_WAIT)
-        except OSError, TimeoutError:
+        except OSError:
             reply.close()
             return
         try:

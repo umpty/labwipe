@@ -1,17 +1,23 @@
 import json
 import sys
+import unicodedata
 from collections.abc import Iterable
+
+ASCII_END = 256
+ESCAPED = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+MEGABYTE = 1_000_000
+GIGABYTE = 1_000_000_000
 
 
 def safe(text: str) -> str:
-    """Control characters and line breaks written out, so output cannot be forged."""
+    """Control and invisible characters and line breaks written out, so output cannot be forged."""
     parts = []
     for char in text:
-        code = ord(char)
         if char == "\\":
             parts.append("\\\\")
-        elif code < 32 or 127 <= code < 160 or code in (0x2028, 0x2029, 0x202E, 0x200B, 0xFEFF):
-            parts.append(f"\\x{code:02x}" if code < 256 else f"\\u{code:04x}")
+        elif unicodedata.category(char) in ESCAPED:
+            code = ord(char)
+            parts.append(f"\\x{code:02x}" if code < ASCII_END else f"\\u{code:04x}")
         else:
             parts.append(char)
     return "".join(parts)
@@ -35,5 +41,6 @@ def document(value: object) -> None:
 
 
 def size(nbytes: int) -> str:
-    megabytes = nbytes / 1_000_000
-    return f"{megabytes / 1000:.1f} GB" if megabytes >= 1000 else f"{round(megabytes)} MB"
+    if nbytes >= GIGABYTE:
+        return f"{nbytes / GIGABYTE:.1f} GB"
+    return f"{round(nbytes / MEGABYTE)} MB"

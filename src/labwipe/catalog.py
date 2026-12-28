@@ -6,6 +6,7 @@ from labwipe.engine import Refused
 MAX_MEMORY_MB = 2048
 MAX_CPUS = 3.0
 MAX_PIDS = 1024
+MAX_PORT = 65535
 REF_PATTERN = re.compile(r"[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}|sha256:[0-9a-f]{64}")
 NAME_PATTERN = re.compile(r"[a-z][a-z0-9-]{0,30}")
 
@@ -77,7 +78,7 @@ def validate(lab: Lab) -> None:
         if service.cpus <= 0 or service.memory_mb <= 0 or not 0 < service.pids <= MAX_PIDS:
             raise Refused(f"{lab.name}: {service.name} has no usable limits")
     for item in lab.publish:
-        if item.service not in names or not 0 < item.port < 65536:
+        if item.service not in names or not 0 < item.port <= MAX_PORT:
             raise Refused(f"{lab.name}: the published port {item.port} has no service")
     memory = sum(service.memory_mb for service in lab.services) + HELPER_MEMORY_MB
     cpus = sum(service.cpus for service in lab.services) + HELPER_CPUS

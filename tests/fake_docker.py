@@ -9,6 +9,7 @@ import socket
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from labwipe.engine import Result
 
@@ -18,6 +19,8 @@ VALUE_FLAGS = {
     "--restart", "--pull", "--env", "--user", "--entrypoint", "--volume", "--publish",
     "--add-host", "--driver", "--opt", "--alias", "--platform", "--tail",
 }  # fmt: skip
+
+Item = dict[str, Any]
 
 
 class Killed(BaseException):
@@ -60,15 +63,15 @@ class Fake:
     arch: str = "arm64"
     version: str = "28.1.0"
     engine_id: str = "FAKE:ENGINE"
-    containers: dict[str, dict[str, object]] = field(default_factory=dict)
-    networks: dict[str, dict[str, object]] = field(default_factory=dict)
-    volumes: dict[str, dict[str, object]] = field(default_factory=dict)
-    images: dict[str, dict[str, object]] = field(default_factory=dict)
+    containers: dict[str, Item] = field(default_factory=dict)
+    networks: dict[str, Item] = field(default_factory=dict)
+    volumes: dict[str, Item] = field(default_factory=dict)
+    images: dict[str, Item] = field(default_factory=dict)
     calls: list[list[str]] = field(default_factory=list)
     kill_at: int | None = None
     dead: bool = False
     probes: list[str] = field(default_factory=list)
-    probe_answers: list[Callable[[dict[str, object]], str]] = field(default_factory=list)
+    probe_answers: list[Callable[[dict[str, Any]], str]] = field(default_factory=list)
     sockets: dict[str, socket.socket] = field(default_factory=dict)
     counter: int = 0
     pull_fails: bool = False
@@ -88,6 +91,9 @@ class Fake:
         self.stdin = stdin
         return handler(list(args))  # type: ignore[no-any-return]
 
+    def address(self, second: int, last: int) -> str:
+        return f"127.{second}.{self.counter % 250}.{last}"
+
     def make_id(self) -> str:
         self.counter += 1
         return f"{self.counter:064x}"
@@ -101,7 +107,7 @@ class Fake:
         }  # fmt: skip
         return ident
 
-    def do_info(self, args: list[str]) -> Result:
+    def do_info(self, _args: list[str]) -> Result:
         info = {
             "OSType": "linux",
             "Architecture": "aarch64" if self.arch == "arm64" else "x86_64",
@@ -109,16 +115,16 @@ class Fake:
         }
         return Result(0, json.dumps(info), "")
 
-    def do_version(self, args: list[str]) -> Result:
+    def do_version(self, _args: list[str]) -> Result:
         return Result(0, self.version + "\n", "")
 
-    def do_context_show(self, args: list[str]) -> Result:
+    def do_context_show(self, _args: list[str]) -> Result:
         return Result(0, "fake\n", "")
 
-    def do_context_inspect(self, args: list[str]) -> Result:
+    def do_context_inspect(self, _args: list[str]) -> Result:
         return Result(0, "unix:///fake.sock\n", "")
 
-    def table(self, kind: str) -> dict[str, dict[str, object]]:
+    def table(self, kind: str) -> dict[str, Item]:
         return {"container": self.containers, "network": self.networks, "volume": self.volumes}[
             kind
         ]
@@ -150,7 +156,7 @@ class Fake:
     def do_volume_ls(self, args: list[str]) -> Result:
         return self.listing("volume", args)
 
-    def do_image_ls(self, args: list[str]) -> Result:
+    def do_image_ls(self, _args: list[str]) -> Result:
         ids = sorted({str(i["Id"]) for i in self.images.values()})
         return Result(0, "\n".join(ids) + "\n", "")
 
@@ -179,7 +185,7 @@ class Fake:
             return Result(1, "", "Error: No such container")
         item = self.containers.pop(ident)
         self.close(ident)
-        for name in [m["Name"] for m in item.get("Mounts", []) if m.get("Anonymous")]:  # type: ignore[attr-defined]
+        for name in [m["Name"] for m in item.get("Mounts", []) if m.get("Anonymous")]:
             self.volumes.pop(str(name), None)
         return Result(0, ident, "")
 
@@ -189,7 +195,7 @@ class Fake:
         if item is None:
             return Result(1, "", "Error: No such network")
         name = self.networks[item]["Name"]
-        if any(name in c["NetworkSettings"]["Networks"] for c in self.containers.values()):  # type: ignore[index]
+        if any(name in c["NetworkSettings"]["Networks"] for c in self.containers.values()):
             return Result(1, "", "Error: network has active endpoints")
         del self.networks[item]
         return Result(0, ident, "")
@@ -263,19 +269,17 @@ class Fake:
             "HostConfig": {"PortBindings": bindings, "Privileged": False, "Binds": None,
                            "NetworkMode": network},
             "State": {"Running": False},
-            "NetworkSettings": {"Networks": {network: {"IPAddress": f"127.9.{self.counter % 250}.2"}}},
+            "NetworkSettings": {"Networks": {network: {"IPAddress": self.address(9, 2)}}},
             "Mounts": mounts,
         }  # fmt: skip
         return Result(0, ident + "\n", "")
 
     def do_network_connect(self, args: list[str]) -> Result:
-        flags, rest = parse(args[2:])
+        _flags, rest = parse(args[2:])
         network, name = rest[-2], rest[-1]
         for item in self.containers.values():
             if item["Name"] == "/" + name:
-                item["NetworkSettings"]["Networks"][network] = {
-                    "IPAddress": f"127.8.{self.counter % 250}.3"
-                }  # type: ignore[index]
+                item["NetworkSettings"]["Networks"][network] = {"IPAddress": self.address(8, 3)}
                 return Result(0, "", "")
         return Result(1, "", "Error: No such container")
 
@@ -284,13 +288,13 @@ class Fake:
             item = next((i for i in self.containers.values() if i["Name"] == "/" + name), None)
             if item is None:
                 return Result(1, "", "Error: No such container")
-            item["State"] = {"Running": True}  # type: ignore[index]
-            for targets in item["HostConfig"]["PortBindings"].values():  # type: ignore[index]
+            item["State"] = {"Running": True}
+            for targets in item["HostConfig"]["PortBindings"].values():
                 for target in targets:
                     self.listen(str(item["Id"]), int(target["HostPort"]))
         return Result(0, "", "")
 
-    def do_logs(self, args: list[str]) -> Result:
+    def do_logs(self, _args: list[str]) -> Result:
         return Result(0, "log line\n", "")
 
     def do_run(self, args: list[str]) -> Result:
