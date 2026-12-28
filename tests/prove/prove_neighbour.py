@@ -254,9 +254,8 @@ def prove(version: str, setting: str) -> None:
         ).stdout.strip()
         route_to_lab_networks(dind_ip, {"control": direct})
         time.sleep(2)
-        say(
-            f"CONTROL a container that nobody protects, reached by direct routing: {ask([f'{direct}:8000'])}"
-        )
+        seen = ask([f"{direct}:8000"])
+        say(f"CONTROL a container that nobody protects, by direct routing: {seen}")
         say(f"CONTROL a port published to 127.0.0.1 only: {ask([f'127.0.0.1:{LAB_PORT + 50}'])}")
         started = labwipe("start", "vampi", "--port", str(LAB_PORT))
         if started.returncode not in (0, 1, 3):
