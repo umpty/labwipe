@@ -51,18 +51,31 @@ def inside(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return sh("docker", "exec", DIND, *args, check=check)
 
 
-def labwipe(*args: str) -> subprocess.CompletedProcess[str]:
-    """labwipe runs in the network of the engine, as it does on the computer that has the engine."""
+def in_the_engine_network(*command: str) -> subprocess.CompletedProcess[str]:
+    """A command in the network of the engine, as on the computer that has the engine."""
     work = str(Path(CLI).parents[3])
     python = str(Path(sys.executable).resolve().parents[1])
-    command = [
+    prefix = [
         "docker", "run", "--rm", "--network", f"container:{DIND}", "--memory", "512m",
         "-v", f"{work}:{work}", "-v", f"{python}:{python}:ro",
         "-v", "/usr/bin/docker:/usr/bin/docker:ro", "-v", f"{ROOT}/run:/var/run",
         "-e", "DOCKER_HOST=unix:///var/run/docker.sock", "-e", "XDG_STATE_HOME=/tmp/state",
-        "lwn-runner", CLI, *args,
+        "lwn-runner",
     ]  # fmt: skip
-    done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=1500)
+    return subprocess.run(
+        [*prefix, *command], capture_output=True, text=True, check=False, timeout=1500
+    )
+
+
+def labwipe(*args: str) -> subprocess.CompletedProcess[str]:
+    code = "import sys; from labwipe.cli import main; sys.exit(main())"
+    done = in_the_engine_network(sys.executable, "-I", "-c", code, *args)
+    if done.returncode == 255:
+        say(
+            in_the_engine_network(
+                "sh", "-c", f"ls -l {sys.executable}; ls -lL {sys.executable}"
+            ).stdout
+        )
     say(f"$ labwipe {' '.join(args)}  ->  {done.returncode}\n{done.stdout}{done.stderr}".rstrip())
     return done
 
