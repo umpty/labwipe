@@ -54,7 +54,9 @@ def inside(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
 def in_the_engine_network(*command: str) -> subprocess.CompletedProcess[str]:
     """A command in the network of the engine, as on the computer that has the engine."""
     work = str(Path(CLI).parents[3])
-    python = str(Path(sys.executable).resolve().parents[1])
+    python = os.environ.get("UV_PYTHON_INSTALL_DIR") or str(
+        Path(sys.executable).resolve().parents[2]
+    )
     prefix = [
         "docker", "run", "--rm", "--network", f"container:{DIND}", "--memory", "512m",
         "-v", f"{work}:{work}", "-v", f"{python}:{python}:ro",
