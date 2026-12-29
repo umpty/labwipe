@@ -86,7 +86,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     from labwipe import commands  # noqa: PLC0415
     from labwipe.deploy import NotProven  # noqa: PLC0415
-    from labwipe.engine import EngineError, Refused  # noqa: PLC0415
+    from labwipe.engine import EngineError, Problems, Refused  # noqa: PLC0415
 
     signal.signal(signal.SIGTERM, on_signal)
     try:
@@ -99,6 +99,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             for row in commands.proof_lines(error.proof):
                 output.note(row)
             code = UNPROVEN
+        except Problems as error:
+            many = len(error.rows) > 1
+            output.note(
+                f"{PROGRAM}: {len(error.rows)} problems, each to repair:"
+                if many
+                else f"{PROGRAM}: a problem to repair:"
+            )
+            for row in error.rows:
+                output.note(f"  {row}")
+            code = FAILED
         except (EngineError, Refused) as error:
             output.note(f"{PROGRAM}: {error!s}")
             code = FAILED

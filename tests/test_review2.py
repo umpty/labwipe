@@ -1,4 +1,6 @@
 # ruff: noqa: E501
+import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -6,7 +8,7 @@ import pytest
 from labwipe import cli, commands, compose
 from labwipe.context import Context
 from labwipe.deploy import start_lab
-from labwipe.engine import Engine, Refused, Result, require_usable
+from labwipe.engine import Engine, Problems, Refused, Result, require_usable
 from labwipe.remove import Selection, remove
 from labwipe.running import instances
 from labwipe.state import Pulled
@@ -31,17 +33,20 @@ WAYS: dict[str, bytes] = {
     "an oci address": b"include: oci://example.invalid/x:1\nservices: {}\n",
     "through a merge key": b"x-b: &b\n  extends: {service: b}\nservices:\n  a:\n    <<: *b\n    image: x\n",
     "through a list of merge keys": b"x-b: &b {extends: {service: b}}\nx-c: &c {restart: no}\nservices:\n  a:\n    <<: [*c, *b]\n    image: x\n",
+    "merge tag on services": b"!!merge services:\n  name:\n    extends: {file: ../o.yml, service: victim}\n",
+    "merge tag on services in braces": b"!!merge services: {version: {extends: {file: ../o.yml, service: v}}}\n",
+    "merge tag written in full": b"!<tag:yaml.org,2002:merge> services:\n  name:\n    extends: {file: ../o.yml, service: victim}\n",
+    "merge tag on a quoted key": b'!!merge "services":\n  name:\n    extends: {file: ../o.yml, service: victim}\n',
+    "merge tag and a server": b"!!merge services:\n  name:\n    extends: {file: http://example.invalid/y.git, service: v}\n",
+    "a key with another tag": b"!!int services:\n  n: {image: x}\n",
     "in json": b'{"include": ["x.yml"], "services": {}}',
     "tagged": b"include: !reset [../o.yml]\nservices: {}\n",
     "env_file": b"services:\n  a:\n    image: x\n    env_file: ../outside.env\n",
     "env_file in the folder": b"services:\n  a:\n    image: x\n    env_file: [local.env]\n",
-    "build context": b"services:\n  a:\n    build: {context: ../elsewhere}\n",
-    "build in the folder": b"services:\n  a:\n    build: .\n",
     "secrets": b"secrets:\n  s: {file: ./s.txt}\nservices: {}\n",
     "service secrets": b"services:\n  a:\n    image: x\n    secrets: [s]\n",
     "configs": b"configs:\n  c: {file: ./c.txt}\nservices: {}\n",
     "service configs": b"services:\n  a:\n    image: x\n    configs: [c]\n",
-    "links": b"services:\n  a:\n    image: x\n    links: [b]\n",
     "an unknown key": b"services:\n  a:\n    image: x\n    surprise: 1\n",
     "an unknown top key": b"surprise: 1\nservices: {}\n",
     "two documents": b"services: {}\n---\nservices: {}\n",
@@ -186,3 +191,136 @@ def test_the_processes_are_read_before_the_images_are_looked_at(ctx: Context, fa
     report = remove(ctx, Selection(), keep_fetched=False)
     assert report.clean
     assert report.counts["image"] == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "key"),
+    [
+        (b"services:\n  a:\n    build: {context: ../elsewhere}\n", "build"),
+        (b"services:\n  a:\n    build: .\n", "build"),
+        (b"services:\n  a:\n    image: x\n    links: [b]\n", "links"),
+    ],
+)
+def test_keys_that_docker_does_not_act_on_are_told_with_the_rest_after_it_has_read_the_file(
+    ctx: Context, fake: Fake, tmp_path: Path, source: bytes, key: str
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(source)
+    fake.compose = {"services": {"a": {"image": "x", "ports": [{"target": 80}]}}}
+    with pytest.raises(Refused, match=f"a: {key} is refused"):
+        compose.load(ctx, tmp_path, pin_tags=False)
+
+
+def test_every_problem_that_can_be_found_is_told_at_once(
+    ctx: Context, fake: Fake, tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(b"services:\n  web:\n    build: .\n")
+    fake.compose = {
+        "services": {
+            "web": {
+                "build": {"context": "."},
+                "environment": {"A": "$HOME"},
+                "volumes": [{"type": "bind", "source": "/etc", "target": "/mnt"}],
+                "command": "run ${X}",
+            },
+            "Bad_Name": {"image": "x:1", "privileged": True, "ports": [{"target": 80}]},
+        },
+        "networks": {"mine": {}},
+    }
+    with pytest.raises(Problems) as caught:
+        compose.load(ctx, tmp_path, pin_tags=False)
+    rows = caught.value.rows
+    wanted = [
+        "web: build is refused",
+        "web: environment A uses a variable",
+        "web: command uses a variable",
+        "web: a bind mount is refused",
+        "web: there is no image",
+        "Bad_Name: privileged is refused",
+        "Bad_Name: the image x:1 is not pinned by digest",
+        "Bad_Name: a service name must be",
+        "the network mine is not supported",
+    ]
+    for item in wanted:
+        assert any(row.startswith(item) for row in rows), (item, rows)
+    assert len(rows) == len(set(rows))
+
+
+def test_the_command_prints_each_problem_on_a_line_of_its_own(
+    engine: Fake, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(b"services:\n  a:\n    build: .\n")
+    engine.compose = {"services": {"a": {"build": ".", "privileged": True}}}
+    assert cli.main(["start", "--from", str(tmp_path)]) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0].startswith("labwipe: ")
+    assert "4 problems, each to repair" in lines[0]
+    assert lines[1:] == [
+        "  a: build is refused: an image that is built here is not pinned by digest",
+        "  a: privileged is refused: a privileged container is not isolated",
+        "  a: there is no image",
+        "  no service publishes a TCP port, so there is nothing to open",
+    ]
+
+
+def test_an_image_for_another_processor_is_said_by_name_before_anything_is_pulled(
+    ctx: Context, fake: Fake, tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(b"services:\n  web:\n    image: x\n")
+    ref = f"vulhub/struts2@sha256:{GOOD}"
+    fake.platforms[ref] = ["amd64"]
+    fake.compose = {
+        "services": {
+            "web": {"image": ref, "ports": [{"target": 80}]},
+            "db": {"image": f"mariadb@sha256:{'b' * 64}", "ports": [{"target": 3306}]},
+        }
+    }
+    fake.platforms[f"mariadb@sha256:{'b' * 64}"] = ["amd64", "arm64"]
+    with pytest.raises(Problems) as caught:
+        compose.load(ctx, tmp_path, pin_tags=False)
+    assert caught.value.rows == [
+        "web: the image vulhub/struts2 has no build for linux/arm64, only linux/amd64"
+    ]
+    assert not any(call[0] in ("pull", "create") for call in fake.calls)
+
+
+def test_an_image_for_this_processor_or_one_that_cannot_be_asked_passes(
+    ctx: Context, fake: Fake, tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(b"services:\n  web:\n    image: x\n")
+    ref = f"vulhub/ok@sha256:{GOOD}"
+    fake.platforms[ref] = ["amd64", "arm64"]
+    fake.compose = {"services": {"web": {"image": ref, "ports": [{"target": 80}]}}}
+    assert compose.load(ctx, tmp_path, pin_tags=False).services[0].image == ref
+    fake.platforms.clear()
+    assert compose.load(ctx, tmp_path, pin_tags=False).services[0].image == ref
+
+
+def test_an_advice_for_a_stopped_lab_depends_on_where_the_lab_came_from(
+    ctx: Context, fake: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imported = replace(lab("vampi"), name="from-a-folder")
+    started = start_lab(ctx, imported, free_port())
+    for item in fake.containers.values():
+        item["State"] = {"Running": False}
+    monkeypatch.setattr(commands, "make_context", lambda *, strict: ctx)  # noqa: ARG005
+    assert cli.main(["check"]) == 1
+    assert f"stopped, labwipe remove {started.instance}" in capsys.readouterr().out
+
+
+def test_a_link_next_to_a_good_file_is_a_refusal_and_not_a_silent_choice_of_the_other(
+    ctx: Context, fake: Fake, tmp_path: Path
+) -> None:
+    real = tmp_path / "real.yml"
+    real.write_text("services: {}\n")
+    (tmp_path / "docker-compose.yml").symlink_to(real)
+    (tmp_path / "compose.yaml").write_text("services: {}\n")
+    with pytest.raises(Refused, match=r"docker-compose\.yml is a link"):
+        compose.load(ctx, tmp_path, pin_tags=False)
+    assert not any(call[0] == "compose" for call in fake.calls)
+
+
+def test_the_example_of_the_readme_is_accepted_by_the_reader() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    example = re.search(r"```yaml\n(.*?)```", readme, re.DOTALL)
+    assert example is not None
+    assert compose.judge_raw(example.group(1).encode(), "docker-compose.yml") == []

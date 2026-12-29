@@ -189,7 +189,7 @@ def test_a_tag_needs_a_decision(ctx: Context, fake: Fake, folder: Path) -> None:
     lab = load(ctx, fake, folder, model(image="vulhub/flask:1.1.1"), pin_tags=True)
     assert lab.services[0].image == f"vulhub/flask@{DIGEST}"
     fake.digests["vulhub/flask:1.1.1"] = "garbage"
-    with pytest.raises(EngineError, match=r"digest of vulhub/flask:1\.1\.1"):
+    with pytest.raises(Refused, match=r"digest of vulhub/flask:1\.1\.1"):
         load(ctx, fake, folder, model(image="vulhub/flask:1.1.1"), pin_tags=True)
 
 

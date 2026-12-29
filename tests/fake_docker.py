@@ -81,6 +81,7 @@ class Fake:
     compose_raw: str = ""
     warnings: list[str] = field(default_factory=list)
     buildx_style: str = "json"
+    platforms: dict[str, list[str]] = field(default_factory=dict)
     digests: dict[str, str] = field(default_factory=dict)
 
     def __call__(self, args: Sequence[str], *, stdin: str | None, timeout: float) -> Result:
@@ -310,6 +311,15 @@ class Fake:
         return Result(0, self.compose_raw or json.dumps(self.compose), "")
 
     def do_buildx(self, args: list[str]) -> Result:
+        if "--raw" in args:
+            found = self.platforms.get(args[-1])
+            if found is None:
+                return Result(1, "", "Error: not found")
+            manifests = [
+                {"platform": {"os": "linux", "architecture": arch}, "digest": "sha256:" + "0" * 64}
+                for arch in found
+            ]
+            return Result(0, json.dumps({"manifests": manifests}), "")
         digest = self.digests.get(args[3])
         if not digest:
             return Result(1, "", "Error: not found")

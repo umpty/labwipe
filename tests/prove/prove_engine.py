@@ -3,11 +3,13 @@
 Every step compares the engine before and after with plain docker commands, not with labwipe.
 """
 
+import http.server
 import json
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -351,6 +353,31 @@ def prove_budgets() -> None:
     require(times[25] < START_BUDGET_MS, f"the median start is under {START_BUDGET_MS} ms")
 
 
+class RequestCounter:
+    """A server on this computer that counts what asks it for anything."""
+
+    def __init__(self) -> None:
+        counter = self
+        self.count = 0
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                counter.count += 1
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *_args: object) -> None:
+                return
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/y.git"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
 def prove_compose(image: str) -> None:
     """A folder with a compose file becomes a lab, and a dangerous one is refused untouched."""
     before = world()
@@ -374,6 +401,27 @@ def prove_compose(image: str) -> None:
         expect(cli("start", "--from", folder, "--pin-tags"), 0, "--pin-tags takes its digest")
         expect(cli("remove", "--all", "--yes"), 0, "and the lab is removed")
         same(before, "after the lab with a pinned tag")
+        counter = RequestCounter()
+        for spelled, name in (
+            (
+                f"!!merge services:\n  name:\n    extends: {{file: {counter.url}, service: v}}\n",
+                "plain word",
+            ),
+            (f'"inc\\u006cude": {counter.url}\nservices: {{}}\n', "include"),
+        ):
+            file.write_text(spelled)
+            refused = cli("start", "--from", folder)
+            expect(refused, 1, f"{name} behind a tag or an escape is refused")
+            require(name in refused.stderr, f"and the message says {name}")
+        require(counter.count == 0, "and docker asked no server about it")
+        counter.stop()
+        file.write_text(
+            "services:\n  a:\n    build: .\n    privileged: true\n    environment: {X: $Y}\n"
+        )
+        many = cli("start", "--from", folder)
+        expect(many, 1, "a file with several problems is refused")
+        require(many.stderr.count("\n  a: ") >= 3, "and every problem is told on a line of its own")
+        file.write_text(base)
         for spelled, name in (
             ('"inc\\u006cude": [../outside.yml]\nservices: {}\n', "include"),
             ("? include\n: [../outside.yml]\nservices: {}\n", "include"),

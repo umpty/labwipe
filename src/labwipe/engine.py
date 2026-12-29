@@ -23,6 +23,14 @@ class Refused(Exception):  # noqa: N818
     """The request is refused before anything is changed."""
 
 
+class Problems(Refused):
+    """Several things are wrong at once, and each is told."""
+
+    def __init__(self, rows: list[str]) -> None:
+        super().__init__("; ".join(rows))
+        self.rows = rows
+
+
 @dataclass(frozen=True)
 class Result:
     code: int

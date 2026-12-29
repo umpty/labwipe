@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from labwipe import proof
+from labwipe import commands, proof
 from labwipe.context import Context
 from labwipe.engine import Engine
 from labwipe.hosts import HostView
@@ -53,3 +53,9 @@ def ctx(fake: Fake, tmp_path: Path) -> Context:
         say=lambda _: None,
         processes=list,
     )
+
+
+@pytest.fixture
+def engine(fake: Fake, monkeypatch: pytest.MonkeyPatch) -> Fake:
+    monkeypatch.setattr(commands, "Engine", lambda: Engine(fake))
+    return fake
