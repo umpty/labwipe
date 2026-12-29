@@ -5,6 +5,7 @@ Every step compares the engine before and after with plain docker commands, not 
 
 import http.server
 import json
+import re
 import signal
 import subprocess
 import sys
@@ -401,6 +402,14 @@ def prove_compose(image: str) -> None:
         expect(cli("start", "--from", folder, "--pin-tags"), 0, "--pin-tags takes its digest")
         expect(cli("remove", "--all", "--yes"), 0, "and the lab is removed")
         same(before, "after the lab with a pinned tag")
+        readme = (HERE.parents[1] / "README.md").read_text()
+        example = re.search(r"```yaml\n(.*?)```", readme, re.DOTALL)
+        require(example is not None, "the README has a compose example")
+        file.write_text(example.group(1) if example else "")
+        started = cli("start", "--from", folder, "--pin-tags")
+        expect(started, 0, "the example of the README starts, literally")
+        expect(cli("remove", "--all", "--yes"), 0, "and is removed")
+        same(before, "after the example of the README")
         counter = RequestCounter()
         for spelled, name in (
             (
