@@ -4,8 +4,6 @@
 
 Start practice labs with vulnerable applications in Docker that nobody else can reach and that cannot reach out, and remove them without a trace.
 
-Not released yet.
-
 ## Install and update
 
 Needs Docker Engine 28.0 or newer, on this computer: Docker 28 or 29 on Linux, or a Docker Desktop that ships Engine 28 or newer. Docker 27 and older get a refusal that names the version, because there a computer next to you can reach ports published to 127.0.0.1.
