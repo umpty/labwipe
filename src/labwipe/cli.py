@@ -100,7 +100,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output.note(row)
             code = UNPROVEN
         except Problems as error:
-            output.note(f"{PROGRAM}: {len(error.rows)} problems, each to repair:")
+            many = len(error.rows) > 1
+            output.note(
+                f"{PROGRAM}: {len(error.rows)} problems, each to repair:"
+                if many
+                else f"{PROGRAM}: a problem to repair:"
+            )
             for row in error.rows:
                 output.note(f"  {row}")
             code = FAILED

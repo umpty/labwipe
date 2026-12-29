@@ -253,7 +253,7 @@ def test_the_command_prints_each_problem_on_a_line_of_its_own(
     assert cli.main(["start", "--from", str(tmp_path)]) == 1
     lines = capsys.readouterr().err.splitlines()
     assert lines[0].startswith("labwipe: ")
-    assert "problems, each to repair" in lines[0]
+    assert "4 problems, each to repair" in lines[0]
     assert lines[1:] == [
         "  a: build is refused: an image that is built here is not pinned by digest",
         "  a: privileged is refused: a privileged container is not isolated",

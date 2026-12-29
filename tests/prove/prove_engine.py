@@ -405,14 +405,14 @@ def prove_compose(image: str) -> None:
         for spelled, name in (
             (
                 f"!!merge services:\n  name:\n    extends: {{file: {counter.url}, service: v}}\n",
-                "extends",
+                "plain word",
             ),
             (f'"inc\\u006cude": {counter.url}\nservices: {{}}\n', "include"),
         ):
             file.write_text(spelled)
             refused = cli("start", "--from", folder)
             expect(refused, 1, f"{name} behind a tag or an escape is refused")
-            require(name in refused.stderr, f"and the message names {name}")
+            require(name in refused.stderr, f"and the message says {name}")
         require(counter.count == 0, "and docker asked no server about it")
         counter.stop()
         file.write_text(
