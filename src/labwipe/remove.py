@@ -94,12 +94,12 @@ def remove_objects(ctx: Context, found: Found, selection: Selection, report: Rep
             if not still_ours(ctx, kind, item, selection):
                 report.kept.append(f"{name_of(item)} no longer has the labels of labwipe")
                 continue
-            run_removal(ctx, kind, ident)
-            report.removed_ids.add(ident)
-            report.counts[kind] += 1
+            if run_removal(ctx, kind, ident):
+                report.removed_ids.add(ident)
+                report.counts[kind] += 1
 
 
-def run_removal(ctx: Context, kind: str, ident: str) -> None:
+def run_removal(ctx: Context, kind: str, ident: str) -> bool:
     if kind == "container":
         args = ["container", "rm", "--force", "--volumes", ident]
     else:
@@ -108,6 +108,7 @@ def run_removal(ctx: Context, kind: str, ident: str) -> None:
     if result.code != 0:
         first = next((row for row in result.err.splitlines() if row.strip()), "no message")
         ctx.say(f"could not remove {kind} {ident[:12]}: {first.strip()[:200]}")
+    return result.code == 0
 
 
 def in_use(ctx: Context, ignore: set[str] | None = None) -> set[str]:
@@ -125,11 +126,17 @@ def user_tags(image: dict[str, object]) -> list[str]:
     ]
 
 
-def pull_may_come(ctx: Context, image: Pulled) -> str:
-    """Why an image that is not there yet may still arrive, or an empty string."""
+def read_running(ctx: Context) -> list[str] | None:
+    """Read before the images are looked at, so that a pull cannot end in between."""
     try:
-        running = ctx.processes()
+        return ctx.processes()
     except OSError:
+        return None
+
+
+def pull_may_come(running: list[str] | None, image: Pulled) -> str:
+    """Why an image that is not there yet may still arrive, or an empty string."""
+    if running is None:
         return "the running processes could not be read, so a pull may still come"
     for row in running:
         if image.ref in row and re.search(r"\bpull\b", row):
@@ -139,12 +146,13 @@ def pull_may_come(ctx: Context, image: Pulled) -> str:
 
 def remove_images(ctx: Context, found: Found, report: Report) -> None:
     pulled = ctx.state.pulled()
+    running = read_running(ctx)
     busy = in_use(ctx)
     for image in found.images:
         present = inspect_image(ctx, image.ref)
         name = image.ref.split("@")[0]
         if present is None:
-            if image.pending and (why := pull_may_come(ctx, image)):
+            if image.pending and (why := pull_may_come(running, image)):
                 report.left.append(f"image {name}: {why}")
                 continue
             pulled = [item for item in pulled if item.ref != image.ref]
@@ -152,7 +160,6 @@ def remove_images(ctx: Context, found: Found, report: Report) -> None:
         ident = text(present, "Id")
         if user_tags(present):
             report.kept.append(f"{name} has a tag of yours")
-            pulled = [item for item in pulled if item.ref != image.ref]
             continue
         if ident in busy:
             report.kept.append(f"{image.ref.split('@')[0]} is used by another container")

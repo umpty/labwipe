@@ -165,7 +165,13 @@ def run_check(args: argparse.Namespace) -> int:
             raise Refused("no lab is running" if args.id is None else f"no lab with id {args.id}")
         for one in found:
             if not one.running:
-                output.line(f"{one.instance}  {one.lab}  stopped, labwipe reset {one.instance}")
+                way = "reset" if catalog.find(one.lab) else "remove"
+                if args.json:
+                    output.document(
+                        {"id": one.instance, "lab": one.lab, "ok": False, "stopped": True}
+                    )
+                else:
+                    output.line(f"{one.instance}  {one.lab}  stopped, labwipe {way} {one.instance}")
                 code = FAILED
                 continue
             proof = prove(

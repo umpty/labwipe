@@ -88,6 +88,7 @@ Measured by `make prove` on a worker of GitHub (ubuntu-latest, Docker Engine 29.
 
 - The proof against a real engine is `make prove` and the `prove` workflow, not part of `make check`: it needs Docker 28 and takes minutes. `make check` uses a stand in for the docker command for the logic and runs the probe and proxy scripts for real against local sockets. The proof is the only place that shows that an engine isolates a network.
 - The proof of the network against a neighbour is `tests/prove/prove_neighbour.py`, in docker-in-docker on 28 and 29.
+- A compose file is judged by its parsed keys, with a list of what is allowed (PyYAML builds the node graph only, never objects): include, extends, env files, build, secrets, configs and links are refused by name before docker reads anything. PyYAML is the one dependency.
 - Python 3.15 only, so the two scripts that run in the helper image (Python 3.13) are tested for syntax with `ast.parse(feature_version=(3, 13))`.
 
 ## Done

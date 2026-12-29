@@ -168,9 +168,11 @@ def experiment_isolated_publish(image: str) -> None:
 
 def prove_real_labs(image: str) -> None:
     arch = context().facts.arch
+    ran = []
     for lab in catalog.LABS:
         if arch not in lab.arches:
             continue
+        ran.append(lab.name)
         before = world()
         began = time.perf_counter()
         started = cli("start", lab.name, "--full")
@@ -209,6 +211,10 @@ def prove_real_labs(image: str) -> None:
         if "Nothing left." not in done.stdout:
             raise SystemExit("FAILED remove did not say that nothing is left")
         same(before, f"after {lab.name}")
+    every = [lab.name for lab in catalog.LABS if arch in lab.arches]
+    require(ran == every, f"every lab of the catalog for {arch} was started: {' '.join(ran)}")
+    if arch == "amd64":
+        require(len(ran) == len(catalog.LABS), "all five labs of the catalog ran")
 
 
 def prove_escape(ok_image: str, escape_image: str) -> None:
@@ -319,6 +325,21 @@ def prove_tampering(image: str) -> None:
     same(before, "after check removed the tampered lab")
 
 
+def prove_reset() -> None:
+    before = world()
+    started = cli("start", "vampi", "--port", "18950")
+    expect(started, 0, "vampi starts for the reset")
+    old = started.stdout.splitlines()[1].split()[1]
+    reset = cli("reset", old)
+    expect(reset, 0, "reset gives a new lab")
+    rows = reset.stdout.splitlines()
+    require(rows[0].startswith("http://127.0.0.1:18950"), "on the same port")
+    require(rows[1].split()[1] != old, "with another id")
+    expect(cli("check", "--full"), 0, "that is proven on every port")
+    expect(cli("remove", "--all", "--yes"), 0, "and removed")
+    same(before, "after reset")
+
+
 def prove_budgets() -> None:
     times = []
     for _ in range(50):
@@ -353,6 +374,15 @@ def prove_compose(image: str) -> None:
         expect(cli("start", "--from", folder, "--pin-tags"), 0, "--pin-tags takes its digest")
         expect(cli("remove", "--all", "--yes"), 0, "and the lab is removed")
         same(before, "after the lab with a pinned tag")
+        for spelled, name in (
+            ('"inc\\u006cude": [../outside.yml]\nservices: {}\n', "include"),
+            ("? include\n: [../outside.yml]\nservices: {}\n", "include"),
+            (base + '    "\\x65xtends": {file: ../outside.yml, service: b}\n', "extends"),
+        ):
+            file.write_text(spelled)
+            refused = cli("start", "--from", folder)
+            expect(refused, 1, f"{name} spelled in a way that only the parser reads is refused")
+            require(name in refused.stderr, f"and the message names {name}")
         file.write_text(base)
         for extra, reason in (
             ("    privileged: true\n", "privileged"),
@@ -488,6 +518,7 @@ def main() -> None:
         before = world()
         prove_budgets()
         prove_real_labs(ok_image)
+        prove_reset()
         prove_escape(ok_image, escape_image)
         prove_negative_controls(ok_image)
         prove_compose(ok_image)

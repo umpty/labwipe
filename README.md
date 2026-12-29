@@ -8,12 +8,14 @@ Not released yet.
 
 ## Install and update
 
+Needs Docker Engine 28.0 or newer, on this computer: Docker 28 or 29 on Linux, or a Docker Desktop that ships Engine 28 or newer. Docker 27 and older get a refusal that names the version, because there a computer next to you can reach ports published to 127.0.0.1.
+
 ```sh
 uv tool install git+https://github.com/umpty/labwipe@release
 uv tool upgrade labwipe
 ```
 
-It needs Docker Engine 28 or newer on this computer, and the `docker` command, and Python 3.15. It was tested on Linux only (Engine 28 and 29). macOS and Docker Desktop were not tested.
+It needs the `docker` command and Python 3.15. It was tested on Linux only (Engine 28.5.2 and 29). macOS and Docker Desktop were not tested.
 
 ## Usage
 
@@ -50,6 +52,8 @@ Exit codes: 0 done, 1 failed or refused, 2 wrong usage, 3 isolation not proven (
 ## What the proof sees, and what it does not
 
 The tries come from this computer and from containers on this engine. There is no second computer, so a neighbour on your network is played in a test, not in every start: the `prove` workflow runs the engine in a container, puts a second container next to it that adds routes through it, and tries the lab from there, on Docker 28 and 29, with the default settings, with `DOCKER_INSECURE_NO_IPTABLES_RAW`, `allow-direct-routing` and `nat-unprotected`, and after `iptables -t raw -F`. A container on a bridge network does not meet the same firewall rules as a computer next to you, so a start can say that nothing got through while a changed firewall lets a neighbour in. For that reason the proxy in front of the lab closes every connection that does not come from the gateway of its own network, and `start` refuses an engine that says `DOCKER_INSECURE_NO_IPTABLES_RAW` is set.
+
+One pair of settings on Docker 28 defeats what labwipe can see: `allow-direct-routing` set to true together with an address translation rule for your local network (`MASQUERADE`, as on a computer that shares its connection). A neighbour then arrives at the proxy with the address of the gateway, the proxy lets it in, and `check` says nothing. Do not run labs on such a computer. With default settings and the same rule nothing got through.
 
 Not tried: UDP ports (a DNS question from inside only), IPv6 neighbours, Docker Desktop, Colima and OrbStack, `live-restore`.
 

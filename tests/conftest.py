@@ -51,4 +51,5 @@ def ctx(fake: Fake, tmp_path: Path) -> Context:
         read_host=make_view,
         sleep=lambda _: None,
         say=lambda _: None,
+        processes=list,
     )

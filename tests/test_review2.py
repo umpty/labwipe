@@ -1,0 +1,188 @@
+# ruff: noqa: E501
+from pathlib import Path
+
+import pytest
+
+from labwipe import cli, commands, compose
+from labwipe.context import Context
+from labwipe.deploy import start_lab
+from labwipe.engine import Engine, Refused, Result, require_usable
+from labwipe.remove import Selection, remove
+from labwipe.running import instances
+from labwipe.state import Pulled
+from tests.fake_docker import Fake
+from tests.test_lab import free_port, lab
+
+GOOD = "a" * 64
+OUTSIDE = "[../o.yml]"
+
+# fmt: off
+WAYS: dict[str, bytes] = {
+    "plain": f"include: {OUTSIDE}\nservices: {{}}\n".encode(),
+    "escaped letter": f'"inc\\u006cude": {OUTSIDE}\nservices: {{}}\n'.encode(),
+    "escaped extends": b'services:\n  a:\n    image: x\n    "\\x65xtends": {file: ../o.yml, service: b}\n',
+    "explicit key": f"? include\n: {OUTSIDE}\nservices: {{}}\n".encode(),
+    "explicit extends": b"services:\n  a:\n    image: x\n    ? extends\n    : {file: ../o.yml}\n",
+    "alias as key": f"x-k: &k include\n*k : {OUTSIDE}\nservices: {{}}\n".encode(),
+    "colon on the next line in braces": b"services:\n  a: {image: x, extends\n   : {file: ../o.yml, service: b}}\n",
+    "byte order mark": b"\xef\xbb\xbf" + f"include: {OUTSIDE}\nservices: {{}}\n".encode(),
+    "utf-16": f"include: {OUTSIDE}\nservices: {{}}\n".encode("utf-16"),
+    "a server": b'"inc\\u006cude": http://example.invalid/x.git\nservices: {}\n',
+    "an oci address": b"include: oci://example.invalid/x:1\nservices: {}\n",
+    "through a merge key": b"x-b: &b\n  extends: {service: b}\nservices:\n  a:\n    <<: *b\n    image: x\n",
+    "through a list of merge keys": b"x-b: &b {extends: {service: b}}\nx-c: &c {restart: no}\nservices:\n  a:\n    <<: [*c, *b]\n    image: x\n",
+    "in json": b'{"include": ["x.yml"], "services": {}}',
+    "tagged": b"include: !reset [../o.yml]\nservices: {}\n",
+    "env_file": b"services:\n  a:\n    image: x\n    env_file: ../outside.env\n",
+    "env_file in the folder": b"services:\n  a:\n    image: x\n    env_file: [local.env]\n",
+    "build context": b"services:\n  a:\n    build: {context: ../elsewhere}\n",
+    "build in the folder": b"services:\n  a:\n    build: .\n",
+    "secrets": b"secrets:\n  s: {file: ./s.txt}\nservices: {}\n",
+    "service secrets": b"services:\n  a:\n    image: x\n    secrets: [s]\n",
+    "configs": b"configs:\n  c: {file: ./c.txt}\nservices: {}\n",
+    "service configs": b"services:\n  a:\n    image: x\n    configs: [c]\n",
+    "links": b"services:\n  a:\n    image: x\n    links: [b]\n",
+    "an unknown key": b"services:\n  a:\n    image: x\n    surprise: 1\n",
+    "an unknown top key": b"surprise: 1\nservices: {}\n",
+    "two documents": b"services: {}\n---\nservices: {}\n",
+    "not a mapping": b"- a\n- b\n",
+    "empty": b"",
+    "not yaml": b"services: [\n",
+    "a key that is a list": b"? [a, b]\n: c\nservices: {}\n",
+    "invalid bytes": b"services: {a: \xff\xfe\xfd}\n\x00",
+}
+# fmt: on
+
+
+@pytest.mark.parametrize("way", sorted(WAYS))
+def test_every_way_to_read_outside_the_folder_is_refused_before_docker_sees_the_file(
+    ctx: Context, fake: Fake, tmp_path: Path, way: str
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(WAYS[way])
+    with pytest.raises(Refused):
+        compose.load(ctx, tmp_path, pin_tags=False)
+    assert not any(call[0] in ("compose", "buildx") for call in fake.calls)
+
+
+def test_the_refusal_names_the_key_and_the_reason(ctx: Context, tmp_path: Path) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(WAYS["escaped letter"])
+    with pytest.raises(Refused, match="include is refused: it reads files and servers outside"):
+        compose.load(ctx, tmp_path, pin_tags=False)
+    (tmp_path / "docker-compose.yml").write_bytes(WAYS["explicit extends"])
+    with pytest.raises(Refused, match="a: extends is refused: it reads files"):
+        compose.load(ctx, tmp_path, pin_tags=False)
+    (tmp_path / "docker-compose.yml").write_bytes(WAYS["env_file in the folder"])
+    with pytest.raises(Refused, match="a: env_file is refused"):
+        compose.load(ctx, tmp_path, pin_tags=False)
+
+
+def test_a_loop_of_merge_keys_ends(ctx: Context, tmp_path: Path) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(b"services:\n  a: &a\n    <<: *a\n")
+    with pytest.raises(Refused, match="not a mapping"):
+        compose.load(ctx, tmp_path, pin_tags=False)
+
+
+def test_a_file_with_anchors_merges_and_extensions_and_the_word_include_in_a_value_passes(
+    ctx: Context, fake: Fake, tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(
+        b"x-defaults: &d\n  restart: always\nservices:\n  a:\n    <<: *d\n    image: x\n"
+        b"    x-note: fine\n    environment: {NOTE: 'we include: all'}\n    ports: ['80']\n"
+    )
+    fake.compose = {
+        "services": {
+            "a": {
+                "image": f"x@sha256:{GOOD}",
+                "environment": {"NOTE": "we include: all"},
+                "ports": [{"target": 80}],
+            }
+        }
+    }
+    assert compose.load(ctx, tmp_path, pin_tags=False).services[0].env == (
+        ("NOTE", "we include: all"),
+    )
+    assert any(call[0] == "compose" for call in fake.calls)
+
+
+def test_a_link_to_nothing_is_a_refusal_not_a_crash(ctx: Context, tmp_path: Path) -> None:
+    (tmp_path / "compose.yml").symlink_to(tmp_path / "nowhere.yml")
+    with pytest.raises(Refused, match="link"):
+        compose.load(ctx, tmp_path, pin_tags=False)
+
+
+# a lab of which one container has stopped
+
+
+def test_a_lab_with_one_stopped_container_is_not_running(ctx: Context, fake: Fake) -> None:
+    start_lab(ctx, lab("dvwa"), free_port())
+    assert [one.running for one in instances(ctx)] == [True]
+    database = next(c for c in fake.containers.values() if str(c["Name"]).endswith("-db"))
+    database["State"] = {"Running": False}
+    assert [one.running for one in instances(ctx)] == [False]
+
+
+def test_check_says_stopped_for_a_lab_with_one_stopped_container_and_leaves_it(
+    ctx: Context, fake: Fake, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = start_lab(ctx, lab("dvwa"), free_port())
+    next(c for c in fake.containers.values() if str(c["Name"]).endswith("-db"))["State"] = {
+        "Running": False
+    }
+    monkeypatch.setattr(commands, "make_context", lambda *, strict: ctx)  # noqa: ARG005
+    assert cli.main(["check"]) == 1
+    assert (
+        f"{started.instance}  dvwa  stopped, labwipe reset {started.instance}"
+        in capsys.readouterr().out
+    )
+    assert len(fake.containers) == 3
+    assert cli.main(["check", "--json"]) == 1
+    assert '"stopped": true' in capsys.readouterr().out
+
+
+def test_the_tag_of_the_user_is_said_on_every_remove_until_the_image_is_gone(
+    ctx: Context, fake: Fake
+) -> None:
+
+    started = start_lab(ctx, lab("vampi"), free_port())
+    ref = lab("vampi").services[0].image
+    fake.images[ref]["RepoTags"] = ["erev0s/vampi:latest"]
+    selection = Selection(instance=started.instance)
+    for _ in range(2):
+        report = remove(ctx, selection, keep_fetched=True)
+        assert report.clean
+        assert any("vampi has a tag of yours" in row for row in report.kept)
+    assert ref in fake.images
+    del fake.images[ref]
+    last = remove(ctx, selection, keep_fetched=True)
+    assert last.kept == []
+    assert ctx.state.pulled() == []
+
+
+def test_a_removal_that_failed_is_not_counted(ctx: Context, fake: Fake) -> None:
+    started = start_lab(ctx, lab("vampi"), free_port())
+    fake.do_network_rm = lambda _args: Result(1, "", "Error: in use")  # type: ignore[method-assign, assignment]
+    report = remove(ctx, Selection(instance=started.instance), keep_fetched=True)
+    assert report.counts["network"] == 0
+    assert not report.clean
+
+
+def test_the_refusal_names_the_version_to_update_to(fake: Fake) -> None:
+
+    fake.version = "27.3.1"
+    with pytest.raises(Refused, match=r"Engine 28\.0 or newer"):
+        require_usable(Engine(fake))
+
+
+def test_the_processes_are_read_before_the_images_are_looked_at(ctx: Context, fake: Fake) -> None:
+
+    ref = "alpine@sha256:" + "9" * 64
+    ctx.state.save_pulled([Pulled(ref, "start", 0, 1.0)])
+
+    def arrives_while_reading() -> list[str]:
+        fake.add_image(ref)
+        return [f"docker pull {ref}"]
+
+    ctx.processes = arrives_while_reading
+    report = remove(ctx, Selection(), keep_fetched=False)
+    assert report.clean
+    assert report.counts["image"] == 1
