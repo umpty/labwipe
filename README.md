@@ -13,7 +13,7 @@ uv tool install git+https://github.com/umpty/labwipe@release
 uv tool upgrade labwipe
 ```
 
-It needs the `docker` command and Python 3.15. It was tested on Linux only (Engine 28.5.2 and 29). macOS and Docker Desktop were not tested.
+It needs the `docker` command, `git` for the install line, and Python 3.15 (uv fetches it). It was tested on Linux only (Engine 28.5.2 and 29). macOS and Docker Desktop were not tested.
 
 ## Usage
 
