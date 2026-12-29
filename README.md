@@ -49,6 +49,35 @@ removed 2 containers, 2 networks, 0 volumes, 2 images (60 MB). Nothing left.
 
 Exit codes: 0 done, 1 failed or refused, 2 wrong usage, 3 isolation not proven (the lab was removed).
 
+## What a compose file may hold
+
+`labwipe start --from DIR` reads `docker-compose.yml`, `docker-compose.yaml`, `compose.yml` or `compose.yaml` in DIR, and tells every problem it finds at once, each with the service and the key.
+
+- Allowed: `image` (by digest, or a tag with `--pin-tags`), `environment` with plain values, `command`, `entrypoint`, `user`, `ports` (TCP only), `volumes` that are named, declared at the top and used by one service, and the top level `services`, `volumes`, `networks` (the default one), `name` and `x-` keys. `depends_on`, `restart`, `healthcheck`, `networks`, `labels` and the limit keys (`deploy`, `mem_limit`, `cpus`) are accepted and ignored: labwipe sets 384 MB and half a processor for each service, at most 5 services.
+- Refused, by name: `build`, `include`, `extends`, `env_file`, `secrets`, `configs`, `links`, `privileged`, `cap_add`, `devices`, host `pid`, `ipc` and `network_mode`, bind mounts, `$` anywhere in a value, and every key not listed.
+- An image that has no build for this processor is refused by name before anything is pulled.
+
+A file that says `build: .` and `volumes: [./data:/var/lib/mysql]` is repaired like this:
+
+```yaml
+services:
+  web:
+    image: vulhub/flask:1.1.1
+    ports: ["8000"]
+    environment:
+      MODE: lab
+  db:
+    image: mariadb:10
+    environment:
+      MARIADB_ROOT_PASSWORD: lab
+    volumes:
+      - data:/var/lib/mysql
+volumes:
+  data:
+```
+
+and started with `labwipe start --from DIR --pin-tags`.
+
 ## What the proof sees, and what it does not
 
 The tries come from this computer and from containers on this engine. There is no second computer, so a neighbour on your network is played in a test, not in every start: the `prove` workflow runs the engine in a container, puts a second container next to it that adds routes through it, and tries the lab from there, on Docker 28 and 29, with the default settings, with `DOCKER_INSECURE_NO_IPTABLES_RAW`, `allow-direct-routing` and `nat-unprotected`, and after `iptables -t raw -F`. A container on a bridge network does not meet the same firewall rules as a computer next to you, so a start can say that nothing got through while a changed firewall lets a neighbour in. For that reason the proxy in front of the lab closes every connection that does not come from the gateway of its own network, and `start` refuses an engine that says `DOCKER_INSECURE_NO_IPTABLES_RAW` is set.

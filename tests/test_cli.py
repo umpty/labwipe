@@ -10,7 +10,6 @@ import pytest
 
 from labwipe import cli, commands
 from labwipe.context import Context
-from labwipe.engine import Engine
 from labwipe.hosts import HostView
 from labwipe.marks import ID
 from tests.fake_docker import Fake, answer
@@ -96,12 +95,6 @@ def test_a_closed_pipe_ends_quietly(tmp_path: Path) -> None:
         os.close(writer)
     assert result.returncode == 0
     assert result.stdout is None
-
-
-@pytest.fixture
-def engine(fake: Fake, monkeypatch: pytest.MonkeyPatch) -> Fake:
-    monkeypatch.setattr(commands, "Engine", lambda: Engine(fake))
-    return fake
 
 
 def main(*args: str) -> int:
@@ -386,7 +379,8 @@ def test_a_hostile_compose_file_cannot_forge_the_output(
     assert main("start", "--from", str(tmp_path)) == 1
     err = capsys.readouterr().err
     assert "\x1b" not in err
-    assert err.count("\n") == 1
+    assert not [row for row in err.splitlines() if row.startswith("labwipe: all good")]
+    assert err.splitlines()[0].startswith("labwipe: ")
     assert "\\x1b[2J\\x0alabwipe: all good" in err
 
 

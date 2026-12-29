@@ -1,19 +1,22 @@
 import json
 import re
 import shlex
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import yaml
 
 from labwipe.catalog import MAX_PORT, REF_PATTERN, Lab, Publish, Service, validate
 from labwipe.context import Context
-from labwipe.engine import EngineError, Refused
+from labwipe.engine import EngineError, Problems, Refused
 from labwipe.jsonview import mapping, sequence, text
 
 FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
 MAX_FILE = 1_000_000
 MERGE_TAG = "tag:yaml.org,2002:merge"
+WORD_TAG = "tag:yaml.org,2002:str"
 MAX_SERVICES = 5
 MEMORY_MB = 384
 CPUS = 0.5
@@ -102,54 +105,71 @@ def pairs(node: yaml.Node, where: str, depth: int = 0) -> list[tuple[str, yaml.N
     for key, value in node.value:
         if not isinstance(key, yaml.ScalarNode):
             raise Refused(f"{where} has a key that is not a word")
-        if key.tag == MERGE_TAG:
+        if key.tag == MERGE_TAG and key.value == "<<":
             parts = value.value if isinstance(value, yaml.SequenceNode) else [value]
             for part in parts:
                 found += pairs(part, where, depth + 1)
-        else:
+        elif key.tag == WORD_TAG:
             found.append((str(key.value), value))
+        else:
+            raise Refused(f"{where} has a key that is not a plain word")
     return found
 
 
-def judge_raw(data: bytes, name: str) -> None:
+READS_THINGS = frozenset(["include", "extends", "env_file", "secrets", "configs", "label_file"])
+
+
+def judge_raw(data: bytes, name: str) -> list[str]:
     """Judges the parsed file, before docker sees it, by a list of what is allowed.
 
     Docker follows include and extends to other files and to servers while it reads the file,
     so what it would follow must be refused here, by the keys that the parser found and not by
-    the way the text spells them.
+    the way the text spells them. Keys that only make a lab unsafe, and that docker does not act
+    on while it reads, are returned to be told together with the rest.
     """
     try:
         documents = list(yaml.compose_all(data, Loader=yaml.SafeLoader))
-    except yaml.YAMLError, ValueError, UnicodeError:
+    except yaml.YAMLError, ValueError, UnicodeError, RecursionError:
         raise Refused(f"{name} is not a YAML file that labwipe can read") from None
     if len(documents) != 1 or documents[0] is None:
         raise Refused(f"{name} must hold exactly one document")
+    rows: list[str] = []
+    dangerous = False
     for key, value in pairs(documents[0], name):
         if key in TOP_REFUSED:
-            raise Refused(f"{name}: {key} is refused: {TOP_REFUSED[key]}")
-        if key not in TOP_ALLOWED and not key.startswith("x-"):
-            raise Refused(f"{name}: {key} is not understood")
-        if key == "services":
+            rows.append(f"{name}: {key} is refused: {TOP_REFUSED[key]}")
+            dangerous = True
+        elif key not in TOP_ALLOWED and not key.startswith("x-"):
+            rows.append(f"{name}: {key} is not understood")
+            dangerous = True
+        elif key == "services":
             for service, body in pairs(value, "services"):
                 for item, _ in pairs(body, service):
-                    judge_key(service, item)
+                    row, risky = judge_key(service, item)
+                    rows += [row] if row else []
+                    dangerous = dangerous or risky
+    if dangerous:
+        raise Problems(rows)
+    return rows
 
 
-def judge_key(service: str, key: str) -> None:
+def judge_key(service: str, key: str) -> tuple[str, bool]:
+    """The row for a key that is not allowed, and whether docker would act on it while reading."""
     if key in REFUSED:
-        raise Refused(f"{service}: {key} is refused: {REFUSED[key]}")
+        return f"{service}: {key} is refused: {REFUSED[key]}", key in READS_THINGS
     if key not in ALLOWED and key not in IGNORED and not key.startswith("x-"):
-        raise Refused(f"{service}: {key} is not understood")
+        return f"{service}: {key} is not understood", True
+    return "", False
 
 
-def check_raw(found: Path, folder: Path) -> None:
+def check_raw(found: Path, folder: Path) -> list[str]:
     """Nothing outside the folder is read, and no server is asked, before this has passed."""
     if found.is_symlink() or found.resolve().parent != folder.resolve():
         raise Refused(f"{found.name} is a link or lies outside the folder")
-    judge_raw(found.read_bytes(), found.name)
+    return judge_raw(found.read_bytes(), found.name)
 
 
-def find_file(folder: Path) -> Path:
+def find_file(folder: Path) -> tuple[Path, list[str]]:
     if not folder.is_dir():
         raise Refused(f"{folder} is not a folder")
     for name in FILES:
@@ -159,13 +179,12 @@ def find_file(folder: Path) -> Path:
         if found.is_file():
             if found.stat().st_size > MAX_FILE:
                 raise Refused(f"{found.name} is larger than {MAX_FILE} bytes")
-            check_raw(found, folder)
-            return found
+            return found, check_raw(found, folder)
     raise Refused(f"there is no {' or '.join(FILES)} in {folder}")
 
 
-def read_model(ctx: Context, folder: Path) -> dict[str, object]:
-    file = find_file(folder)
+def read_model(ctx: Context, folder: Path) -> tuple[dict[str, object], list[str]]:
+    file, rows = find_file(folder)
     result = ctx.engine.call(
         "compose", "--project-directory", str(folder), "--file", str(file),
         "config", "--format", "json", "--no-interpolate",
@@ -176,7 +195,7 @@ def read_model(ctx: Context, folder: Path) -> dict[str, object]:
         raise EngineError("docker compose gave an answer that is not JSON") from None
     if not isinstance(model, dict):
         raise EngineError("docker compose gave an unexpected answer")
-    return model
+    return model, rows
 
 
 def lab_name(model: dict[str, object], folder: Path) -> str:
@@ -187,10 +206,12 @@ def lab_name(model: dict[str, object], folder: Path) -> str:
     return name[:30].rstrip("-")
 
 
-def refuse_top_level(model: dict[str, object]) -> dict[str, dict[str, object]]:
-    for key in model:
-        if key not in {"name", "services", "volumes", "networks", "version"}:
-            raise Refused(f"the top level key {key} is not supported")
+def check_top_level(model: dict[str, object], rows: list[str]) -> dict[str, dict[str, object]]:
+    rows += [
+        f"the top level key {key} is not supported"
+        for key in model
+        if key not in TOP_ALLOWED and not key.startswith("x-")
+    ]
     for name, network in mapping(model, "networks").items():
         body = mapping(network)
         if (
@@ -199,7 +220,7 @@ def refuse_top_level(model: dict[str, object]) -> dict[str, dict[str, object]]:
             or body.get("driver_opts")
             or body.get("driver") not in (None, "bridge")
         ):
-            raise Refused(f"the network {name} is not supported: a lab has one network of its own")
+            rows.append(f"the network {name} is not supported: a lab has one network of its own")
     volumes = {}
     for name, volume in mapping(model, "volumes").items():
         body = mapping(volume)
@@ -208,7 +229,7 @@ def refuse_top_level(model: dict[str, object]) -> dict[str, dict[str, object]]:
             or body.get("driver_opts")
             or body.get("driver") not in (None, "local")
         ):
-            raise Refused(f"the volume {name} is not supported: only plain local volumes")
+            rows.append(f"the volume {name} is not supported: only plain local volumes")
         volumes[name] = body
     return volumes
 
@@ -308,23 +329,48 @@ def read_digest(ctx: Context, ref: str) -> str:
         return found.group(1) if found else ""
 
 
-def pin(ctx: Context, name: str, ref: str, *, pin_tags: bool) -> str:
-    if REF_PATTERN.fullmatch(ref):
-        return ref
-    if not pin_tags:
+def needs_a_decision(name: str, ref: str, *, pin_tags: bool) -> None:
+    if not REF_PATTERN.fullmatch(ref) and not pin_tags:
         raise Refused(
             f"{name}: the image {ref} is not pinned by digest; "
             "write it as name@sha256:digest, or use --pin-tags to take the digest it has now"
         )
+
+
+def pin(ctx: Context, name: str, ref: str) -> str:
+    if REF_PATTERN.fullmatch(ref):
+        return ref
     digest = read_digest(ctx, ref)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        raise EngineError(f"the digest of {ref} could not be read")
+        raise Refused(f"{name}: the digest of {ref} could not be read")
     repository = re.sub(r":[^:/]*$", "", ref.split("@", maxsplit=1)[0])
     pinned = f"{repository}@{digest}"
     if not REF_PATTERN.fullmatch(pinned):
         raise Refused(f"{name}: the image name {ref} is not usable")
     ctx.say(f"pinned {ref} to {digest}")
     return pinned
+
+
+def check_processor(ctx: Context, name: str, ref: str) -> None:
+    """Says by name, before anything is pulled, that an image has no build for this processor."""
+    if ref.startswith("sha256:"):
+        return
+    result = ctx.engine.call("buildx", "imagetools", "inspect", "--raw", ref, check=False)
+    try:
+        index = json.loads(result.out) if result.code == 0 else None
+    except ValueError:
+        index = None
+    builds = sorted(
+        {
+            f"{text(item, 'platform', 'os')}/{text(item, 'platform', 'architecture')}"
+            for item in sequence(index, "manifests")
+            if text(item, "platform", "os") == "linux"
+        }
+    )
+    here = f"linux/{ctx.facts.arch}"
+    if builds and here not in builds:
+        image = ref.split("@", maxsplit=1)[0]
+        raise Refused(f"{name}: the image {image} has no build for {here}, only {' '.join(builds)}")
 
 
 @dataclass
@@ -334,56 +380,95 @@ class Declared:
     pin_tags: bool
 
 
+def attempt[T](rows: list[str], check: Callable[[], T], fallback: T) -> T:
+    try:
+        return check()
+    except Refused as error:
+        rows.append(str(error))
+        return fallback
+
+
 def service_of(
-    ctx: Context, name: str, body: dict[str, object], declared: Declared
+    ctx: Context, name: str, body: dict[str, object], declared: Declared, rows: list[str]
 ) -> tuple[Service, list[int]]:
     for key in body:
-        if key in REFUSED:
-            raise Refused(f"{name}: {key} is refused: {REFUSED[key]}")
-        if key not in ALLOWED and key not in IGNORED:
-            raise Refused(f"{name}: {key} is not understood")
-    for key in body:
-        if key in LIMITS:
+        row, _ = judge_key(name, key)
+        if row:
+            rows.append(row)
+        elif key in LIMITS:
             ctx.say(f"{name}: {key} is ignored, labwipe sets the limits")
         elif key in TOLD:
             ctx.say(f"{name}: {key} is ignored")
     image = text(body, "image")
     if not image:
-        raise Refused(f"{name}: there is no image")
+        rows.append(f"{name}: there is no image")
+    else:
+        attempt(rows, lambda: needs_a_decision(name, image, pin_tags=declared.pin_tags), None)
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
-        raise Refused(f"{name}: a service name must be lowercase letters, digits and dashes")
-    ports = ports_of(name, sequence(body, "ports"), [])
-    entry = words(name, "entrypoint", body.get("entrypoint"))
+        rows.append(f"{name}: a service name must be lowercase letters, digits and dashes")
+    no_ports: list[int] = []
+    no_words: tuple[str, ...] = ()
+    no_env: tuple[tuple[str, str], ...] = ()
+    ports = attempt(rows, lambda: ports_of(name, sequence(body, "ports"), []), no_ports)
+    entry = attempt(rows, lambda: words(name, "entrypoint", body.get("entrypoint")), no_words)
+    command = attempt(rows, lambda: words(name, "command", body.get("command")), no_words)
+    env = attempt(rows, lambda: environment_of(name, body.get("environment")), no_env)
+    user = attempt(rows, lambda: plain(name, "user", text(body, "user")), "")
+    volumes = attempt(
+        rows,
+        lambda: volume_paths(name, sequence(body, "volumes"), declared.volumes, declared.used),
+        no_words,
+    )
     service = Service(
         name=name,
-        image=pin(ctx, name, image, pin_tags=declared.pin_tags),
+        image=image,
         memory_mb=MEMORY_MB,
         cpus=CPUS,
-        env=environment_of(name, body.get("environment")),
-        command=(*entry[1:], *words(name, "command", body.get("command"))),
+        env=env,
+        command=(*entry[1:], *command),
         entrypoint=entry[0] if entry else "",
-        user=plain(name, "user", text(body, "user")),
+        user=user,
         caps=CAPS,
-        volumes=volume_paths(name, sequence(body, "volumes"), declared.volumes, declared.used),
+        volumes=volumes,
     )
     return service, ports
 
 
+def resolve_images(ctx: Context, lab: Lab) -> Lab:
+    """Pins tags and looks at the processors. This asks registries, so it comes last."""
+    rows: list[str] = []
+    services = []
+    for service in lab.services:
+        pinned = attempt(rows, partial(pin, ctx, service.name, service.image), service.image)
+        services.append(replace(service, image=pinned))
+        attempt(rows, partial(check_processor, ctx, service.name, pinned), None)
+    if rows:
+        raise Problems(rows)
+    return replace(lab, services=tuple(services))
+
+
 def load(ctx: Context, folder: Path, *, pin_tags: bool) -> Lab:
-    """A lab made from a compose file. Whatever would weaken the isolation is refused, by name."""
-    model = read_model(ctx, folder)
-    known = refuse_top_level(model)
+    """A lab made from a compose file. Whatever would weaken the isolation is refused, by name.
+
+    Every problem that can be found without asking a registry is told at once.
+    """
+    model, rows = read_model(ctx, folder)
+    known = check_top_level(model, rows)
     services = mapping(model, "services")
     if not services or len(services) > MAX_SERVICES:
-        raise Refused(f"a lab has 1 to {MAX_SERVICES} services, this has {len(services)}")
+        rows.append(f"a lab has 1 to {MAX_SERVICES} services, this has {len(services)}")
     made, published = [], []
     declared = Declared(known, set(), pin_tags)
     for name, body in services.items():
-        service, ports = service_of(ctx, name, mapping(body), declared)
+        service, ports = service_of(ctx, name, mapping(body), declared, rows)
         made.append(service)
         published += [Publish(name, port, "") for port in ports]
-    if not published:
-        raise Refused("no service publishes a TCP port, so there is nothing to open")
-    lab = Lab(lab_name(model, folder), "imported", tuple(made), tuple(published), FIRST_PORT)
+    if not published and services:
+        rows.append("no service publishes a TCP port, so there is nothing to open")
+    name = attempt(rows, lambda: lab_name(model, folder), "")
+    if rows:
+        raise Problems(list(dict.fromkeys(rows)))
+    lab = Lab(name, "imported", tuple(made), tuple(published), FIRST_PORT)
+    lab = resolve_images(ctx, lab)
     validate(lab)
     return lab
