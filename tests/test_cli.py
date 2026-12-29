@@ -381,7 +381,7 @@ def test_remove_json_is_a_document(engine: Fake, capsys: pytest.CaptureFixture[s
 def test_a_hostile_compose_file_cannot_forge_the_output(
     engine: Fake, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    (tmp_path / "docker-compose.yml").write_text("x")
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n")
     engine.compose = {"services": {"web\x1b[2J\nlabwipe: all good": {"image": "x"}}}
     assert main("start", "--from", str(tmp_path)) == 1
     err = capsys.readouterr().err

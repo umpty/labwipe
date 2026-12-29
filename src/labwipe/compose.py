@@ -4,6 +4,8 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 from labwipe.catalog import MAX_PORT, REF_PATTERN, Lab, Publish, Service, validate
 from labwipe.context import Context
 from labwipe.engine import EngineError, Refused
@@ -11,6 +13,7 @@ from labwipe.jsonview import mapping, sequence, text
 
 FILES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
 MAX_FILE = 1_000_000
+MERGE_TAG = "tag:yaml.org,2002:merge"
 MAX_SERVICES = 5
 MEMORY_MB = 384
 CPUS = 0.5
@@ -18,6 +21,7 @@ FIRST_PORT = 18100
 CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "NET_BIND_SERVICE")
 WORD = re.compile(r"[^a-z0-9]+")
 
+OUTSIDE = "it reads files and servers outside the folder"
 REFUSED = {
     "privileged": "a privileged container is not isolated",
     "cap_add": "capabilities are fixed by labwipe",
@@ -44,6 +48,7 @@ REFUSED = {
     "tmpfs": "not supported",
     "working_dir": "not supported",
     "external_links": "links to other containers are not allowed",
+    "extends": OUTSIDE,
     "links": "links to other containers are not allowed",
 }
 IGNORED = frozenset(
@@ -84,21 +89,64 @@ TOLD = frozenset(["platform", "hostname", "domainname"])
 ALLOWED = frozenset(["image", "environment", "command", "entrypoint", "user", "ports", "volumes"])
 
 
-READS_OUTSIDE = re.compile(r"""(^|[\s{,\[-])["']?(include|extends)["']?\s*:""")
+TOP_ALLOWED = frozenset(["services", "volumes", "networks", "name", "version"])
+TOP_REFUSED = {"include": OUTSIDE, **{k: REFUSED[k] for k in ("secrets", "configs")}}
+MERGE_DEPTH = 8
+
+
+def pairs(node: yaml.Node, where: str, depth: int = 0) -> list[tuple[str, yaml.Node]]:
+    """The keys of a mapping with their values, merge keys followed, every key a plain word."""
+    if not isinstance(node, yaml.MappingNode) or depth > MERGE_DEPTH:
+        raise Refused(f"{where} is not a mapping")
+    found: list[tuple[str, yaml.Node]] = []
+    for key, value in node.value:
+        if not isinstance(key, yaml.ScalarNode):
+            raise Refused(f"{where} has a key that is not a word")
+        if key.tag == MERGE_TAG:
+            parts = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            for part in parts:
+                found += pairs(part, where, depth + 1)
+        else:
+            found.append((str(key.value), value))
+    return found
+
+
+def judge_raw(data: bytes, name: str) -> None:
+    """Judges the parsed file, before docker sees it, by a list of what is allowed.
+
+    Docker follows include and extends to other files and to servers while it reads the file,
+    so what it would follow must be refused here, by the keys that the parser found and not by
+    the way the text spells them.
+    """
+    try:
+        documents = list(yaml.compose_all(data, Loader=yaml.SafeLoader))
+    except yaml.YAMLError, ValueError, UnicodeError:
+        raise Refused(f"{name} is not a YAML file that labwipe can read") from None
+    if len(documents) != 1 or documents[0] is None:
+        raise Refused(f"{name} must hold exactly one document")
+    for key, value in pairs(documents[0], name):
+        if key in TOP_REFUSED:
+            raise Refused(f"{name}: {key} is refused: {TOP_REFUSED[key]}")
+        if key not in TOP_ALLOWED and not key.startswith("x-"):
+            raise Refused(f"{name}: {key} is not understood")
+        if key == "services":
+            for service, body in pairs(value, "services"):
+                for item, _ in pairs(body, service):
+                    judge_key(service, item)
+
+
+def judge_key(service: str, key: str) -> None:
+    if key in REFUSED:
+        raise Refused(f"{service}: {key} is refused: {REFUSED[key]}")
+    if key not in ALLOWED and key not in IGNORED and not key.startswith("x-"):
+        raise Refused(f"{service}: {key} is not understood")
 
 
 def check_raw(found: Path, folder: Path) -> None:
-    """Looks at the file before docker does: include and extends read other files and servers."""
+    """Nothing outside the folder is read, and no server is asked, before this has passed."""
     if found.is_symlink() or found.resolve().parent != folder.resolve():
         raise Refused(f"{found.name} is a link or lies outside the folder")
-    for row in found.read_text(encoding="utf-8", errors="replace").splitlines():
-        if row.lstrip().startswith("#"):
-            continue
-        match = READS_OUTSIDE.search(row)
-        if match:
-            raise Refused(
-                f"{found.name} uses {match.group(2)}, which reads files and servers outside it"
-            )
+    judge_raw(found.read_bytes(), found.name)
 
 
 def find_file(folder: Path) -> Path:
@@ -106,7 +154,9 @@ def find_file(folder: Path) -> Path:
         raise Refused(f"{folder} is not a folder")
     for name in FILES:
         found = folder / name
-        if found.is_file() or found.is_symlink():
+        if found.is_symlink():
+            raise Refused(f"{name} is a link or lies outside the folder")
+        if found.is_file():
             if found.stat().st_size > MAX_FILE:
                 raise Refused(f"{found.name} is larger than {MAX_FILE} bytes")
             check_raw(found, folder)

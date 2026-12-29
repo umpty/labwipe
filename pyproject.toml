@@ -10,7 +10,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = [
+    "pyyaml>=6.0.5",
+]
 
 [project.urls]
 Repository = "https://github.com/umpty/labwipe"
@@ -26,6 +28,7 @@ dev = [
     "pytest>=9",
     "pytest-cov>=7.1",
     "ruff>=0.17",
+    "types-pyyaml>=6.0.12.20261220",
 ]
 licenses = ["pip-licenses>=6"]
 

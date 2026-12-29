@@ -183,7 +183,7 @@ def require_usable(engine: Engine) -> Facts:
         raise Refused(
             f"Docker Engine {facts.version_text or '?'} is too old: before 28.0 computers on "
             "the same network segment can reach ports published to 127.0.0.1. "
-            "Update Docker to 28 or newer"
+            "Update Docker Engine, or Docker Desktop to a version that has Engine 28.0 or newer"
         )
     for warning in facts.warnings:
         if "DOCKER_INSECURE_NO_IPTABLES_RAW" in warning:

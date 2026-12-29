@@ -18,7 +18,7 @@ def build(root: Path) -> tuple[Fake, Context]:
     facts = engine.facts()
     ctx = Context(
         engine, facts, State(facts.engine_id, root), read_host=make_view,
-        sleep=lambda _: None, say=lambda _: None,
+        sleep=lambda _: None, say=lambda _: None, processes=list,
     )  # fmt: skip
     return fake, ctx
 
