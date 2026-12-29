@@ -55,15 +55,15 @@ Exit codes: 0 done, 1 failed or refused, 2 wrong usage, 3 isolation not proven (
 
 - Allowed: `image` (by digest, or a tag with `--pin-tags`), `environment` with plain values, `command`, `entrypoint`, `user`, `ports` (TCP only), `volumes` that are named, declared at the top and used by one service, and the top level `services`, `volumes`, `networks` (the default one), `name` and `x-` keys. `depends_on`, `restart`, `healthcheck`, `networks`, `labels` and the limit keys (`deploy`, `mem_limit`, `cpus`) are accepted and ignored: labwipe sets 384 MB and half a processor for each service, at most 5 services.
 - Refused, by name: `build`, `include`, `extends`, `env_file`, `secrets`, `configs`, `links`, `privileged`, `cap_add`, `devices`, host `pid`, `ipc` and `network_mode`, bind mounts, `$` anywhere in a value, and every key not listed.
-- An image that has no build for this processor is refused by name before anything is pulled.
+- An image that has no build for this processor is refused by name before anything is pulled when it is published with a list of builds, as most images for more than one processor are. An image published as one single build is refused only after its pull, and the pulled image stays until `remove --all`.
 
-A file that says `build: .` and `volumes: [./data:/var/lib/mysql]` is repaired like this:
+A file that says `build: .` and `volumes: [./data:/var/lib/mysql]` is repaired like this, here with two images that exist for both arm64 and amd64:
 
 ```yaml
 services:
   web:
-    image: vulhub/flask:1.1.1
-    ports: ["8000"]
+    image: erev0s/vampi:latest
+    ports: ["5000"]
     environment:
       MODE: lab
   db:

@@ -234,25 +234,27 @@ def check_top_level(model: dict[str, object], rows: list[str]) -> dict[str, dict
     return volumes
 
 
-def environment_of(name: str, raw: object) -> tuple[tuple[str, str], ...]:
+def environment_of(name: str, raw: object, rows: list[str]) -> tuple[tuple[str, str], ...]:
+    """The pairs of an environment. Every pair that is wrong adds a row, so all are told at once."""
     pairs: list[tuple[str, str]] = []
     if isinstance(raw, list):
-        entries = [str(item) for item in raw]
-        for entry in entries:
+        for entry in (str(item) for item in raw):
             if "=" not in entry:
-                raise Refused(f"{name}: environment {entry} takes its value from this computer")
+                rows.append(f"{name}: environment {entry} takes its value from this computer")
+                continue
             key, _, value = entry.partition("=")
             pairs.append((key, value))
     elif isinstance(raw, dict):
         for key, value in raw.items():
             if value is None:
-                raise Refused(f"{name}: environment {key} takes its value from this computer")
+                rows.append(f"{name}: environment {key} takes its value from this computer")
+                continue
             pairs.append((str(key), str(value)))
     for key, value in pairs:
         if "$" in value:
-            raise Refused(f"{name}: environment {key} uses a variable, which is not supported")
+            rows.append(f"{name}: environment {key} uses a variable, which is not supported")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
-            raise Refused(f"{name}: {key!r} is not a name of an environment variable")
+            rows.append(f"{name}: {key!r} is not a name of an environment variable")
     return tuple(pairs)
 
 
@@ -278,41 +280,48 @@ def words(name: str, key: str, raw: object) -> tuple[str, ...]:
 
 
 def volume_paths(
-    name: str, raw: list[object], known: dict[str, dict[str, object]], used: set[str]
+    name: str,
+    raw: list[object],
+    known: dict[str, dict[str, object]],
+    used: set[str],
+    rows: list[str],
 ) -> tuple[str, ...]:
     paths = []
     for item in raw:
         entry = mapping(item)
         kind = text(entry, "type")
         if kind != "volume":
-            raise Refused(
+            rows.append(
                 f"{name}: a {kind or 'strange'} mount is refused, only named volumes are allowed"
             )
+            continue
         source = text(entry, "source")
-        if source not in known:
-            raise Refused(f"{name}: the volume {source or '?'} is not declared")
-        if source in used:
-            raise Refused(f"{name}: the volume {source} is shared, which is not supported")
-        if mapping(entry, "volume").get("subpath"):
-            raise Refused(f"{name}: a subpath of a volume is not supported")
-        used.add(source)
         target = text(entry, "target")
+        problems = len(rows)
+        if source not in known:
+            rows.append(f"{name}: the volume {source or '?'} is not declared")
+        elif source in used:
+            rows.append(f"{name}: the volume {source} is shared, which is not supported")
+        if mapping(entry, "volume").get("subpath"):
+            rows.append(f"{name}: a subpath of a volume is not supported")
         if not target.startswith("/"):
-            raise Refused(f"{name}: {target!r} is not an absolute path")
-        paths.append(target)
+            rows.append(f"{name}: {target!r} is not an absolute path")
+        if len(rows) == problems:
+            used.add(source)
+            paths.append(target)
     return tuple(paths)
 
 
-def ports_of(name: str, raw: list[object], notes: list[str]) -> list[int]:
+def ports_of(name: str, raw: list[object], rows: list[str]) -> list[int]:
     found = []
     for item in raw:
         entry = mapping(item)
         if text(entry, "protocol") not in ("tcp", ""):
-            notes.append(f"{name}: a {text(entry, 'protocol')} port is not published")
             continue
         target = entry.get("target")
         if not isinstance(target, int) or not 0 < target <= MAX_PORT:
-            raise Refused(f"{name}: a port has no usable number")
+            rows.append(f"{name}: the port {target!r} is not a number from 1 to {MAX_PORT}")
+            continue
         found.append(target)
     return found
 
@@ -406,19 +415,13 @@ def service_of(
         attempt(rows, lambda: needs_a_decision(name, image, pin_tags=declared.pin_tags), None)
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
         rows.append(f"{name}: a service name must be lowercase letters, digits and dashes")
-    no_ports: list[int] = []
     no_words: tuple[str, ...] = ()
-    no_env: tuple[tuple[str, str], ...] = ()
-    ports = attempt(rows, lambda: ports_of(name, sequence(body, "ports"), []), no_ports)
+    ports = ports_of(name, sequence(body, "ports"), rows)
     entry = attempt(rows, lambda: words(name, "entrypoint", body.get("entrypoint")), no_words)
     command = attempt(rows, lambda: words(name, "command", body.get("command")), no_words)
-    env = attempt(rows, lambda: environment_of(name, body.get("environment")), no_env)
+    env = environment_of(name, body.get("environment"), rows)
     user = attempt(rows, lambda: plain(name, "user", text(body, "user")), "")
-    volumes = attempt(
-        rows,
-        lambda: volume_paths(name, sequence(body, "volumes"), declared.volumes, declared.used),
-        no_words,
-    )
+    volumes = volume_paths(name, sequence(body, "volumes"), declared.volumes, declared.used, rows)
     service = Service(
         name=name,
         image=image,

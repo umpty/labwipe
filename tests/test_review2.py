@@ -2,6 +2,7 @@
 import re
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -324,3 +325,71 @@ def test_the_example_of_the_readme_is_accepted_by_the_reader() -> None:
     example = re.search(r"```yaml\n(.*?)```", readme, re.DOTALL)
     assert example is not None
     assert compose.judge_raw(example.group(1).encode(), "docker-compose.yml") == []
+
+
+def test_every_problem_of_a_kind_in_a_service_is_told_not_only_the_first(
+    ctx: Context, fake: Fake, tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(b"services:\n  dvwa:\n    image: x\n")
+    fake.compose = {
+        "services": {
+            "dvwa": {
+                "image": f"x@sha256:{GOOD}",
+                "environment": {
+                    "A": "$ONE",
+                    "B": "${TWO}",
+                    "C": "fine",
+                    "D": "x$THREE",
+                    "E": None,
+                    "bad name": "1",
+                },
+                "volumes": [
+                    {"type": "bind", "source": "/etc", "target": "/a"},
+                    {"type": "volume", "source": "nothing", "target": "relative"},
+                    {"type": "tmpfs", "target": "/run"},
+                ],
+                "ports": [{"target": 80}, {"target": "x"}, {"target": 0}],
+            }
+        }
+    }
+    with pytest.raises(Problems) as caught:
+        compose.load(ctx, tmp_path, pin_tags=False)
+    rows = caught.value.rows
+    for key in ("A", "B", "D"):
+        assert f"dvwa: environment {key} uses a variable, which is not supported" in rows
+    assert "dvwa: environment E takes its value from this computer" in rows
+    assert "dvwa: 'bad name' is not a name of an environment variable" in rows
+    assert "dvwa: a bind mount is refused, only named volumes are allowed" in rows
+    assert "dvwa: a tmpfs mount is refused, only named volumes are allowed" in rows
+    assert "dvwa: the volume nothing is not declared" in rows
+    assert "dvwa: 'relative' is not an absolute path" in rows
+    assert "dvwa: the port 'x' is not a number from 1 to 65535" in rows
+    assert "dvwa: the port 0 is not a number from 1 to 65535" in rows
+    assert not any("environment C" in row for row in rows)
+
+
+def test_a_file_that_was_refused_is_refused_still_and_one_that_passed_passes(
+    ctx: Context, fake: Fake, tmp_path: Path
+) -> None:
+    (tmp_path / "docker-compose.yml").write_bytes(b"services:\n  a:\n    image: x\n")
+    base = {"image": f"x@sha256:{GOOD}", "ports": [{"target": 80}]}
+    fine: list[dict[str, Any]] = [
+        {},
+        {"environment": {"A": "1"}},
+        {"volumes": [{"type": "volume", "source": "d", "target": "/x"}]},
+        {"ports": [{"target": 80}, {"target": 53, "protocol": "udp"}]},
+    ]
+    broken: list[dict[str, Any]] = [
+        {"environment": {"A": "$B"}},
+        {"environment": ["NOVALUE"]},
+        {"volumes": [{"type": "bind", "source": "/", "target": "/x"}]},
+        {"volumes": [{"type": "volume", "source": "d", "target": "x"}]},
+        {"ports": [{"target": "x"}]},
+    ]
+    for change in fine:
+        fake.compose = {"services": {"a": {**base, **change}}, "volumes": {"d": {}}}
+        assert compose.load(ctx, tmp_path, pin_tags=False).services
+    for change in broken:
+        fake.compose = {"services": {"a": {**base, **change}}, "volumes": {"d": {}}}
+        with pytest.raises(Problems):
+            compose.load(ctx, tmp_path, pin_tags=False)
